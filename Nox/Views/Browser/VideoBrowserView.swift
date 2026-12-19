@@ -85,7 +85,7 @@ struct VideoBrowserView: View {
         guard !showingHome, !isUsingGenericSniffer else { return }
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 350_000_000)
-            guard parser.canParseCurrentPage, !isParsing else { return }
+            guard !showingHome, parser.canParseCurrentPage, !isParsing else { return }
             await parse()
         }
     }

@@ -16,7 +16,7 @@ extension VideoBrowserView {
     ///
     /// 用户正在编辑地址时不覆盖（否则打字会被导航事件打断）。
     func syncAddress(with url: URL?) {
-        guard !addressFocused, let url else { return }
+        guard !showingHome, !addressFocused, let url else { return }
 
         let text = url.absoluteString
         guard text != address else { return }

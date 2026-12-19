@@ -26,9 +26,10 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
     @Published public private(set) var currentURL: URL?
     /// 最近一次导航失败的原因。
     ///
-    /// 加载失败时 `WKWebView` 会继续显示上一个页面，用户完全看不出「新地址没打开」，
-    /// 视图层会用它在页面区域**直接盖一层错误提示**（不再是弹窗）。
+    /// 加载失败后，WebView 会展示包含此原因的本地失败文档。
     @Published public private(set) var loadErrorMessage: String?
+    /// 失败页展示的 HTTP 状态码或系统网络错误码。
+    @Published public private(set) var loadFailureCode: String?
 
     /// 最近一次加载是不是「用户主动换页」（地址栏输入 / 外部跳转）。
     ///
@@ -50,6 +51,7 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
     private let sites: SiteAvailabilityProviding
     private let registry: VideoSiteParserRegistry
     private var parseCache: (url: URL, parserID: String, video: ParsedVideo)?
+    private var isShowingFailureDocument = false
 
     public init(
         sites: SiteAvailabilityProviding,
@@ -94,11 +96,13 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
         pageURLBridge.isCurrentWebView = { [weak self] in self?.webView === $0 }
         pageLoadingBridge.isCurrentWebView = { [weak self] in self?.webView === $0 }
         pageURLBridge.onURLChange = { [weak self] url in
-            self?.currentURL = url
-            self?.parseCache = nil
+            guard let self, self.loadErrorMessage == nil else { return }
+            self.currentURL = url
+            self.parseCache = nil
         }
         pageLoadingBridge.onLoadingChange = { [weak self] loading in
-            self?.isSameDocumentLoading = loading
+            guard let self, self.loadErrorMessage == nil else { return }
+            self.isSameDocumentLoading = loading
         }
 
         configureBrowser(desktopMode: desktopMode)
@@ -137,6 +141,7 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
         let old = webView
         old.navigationDelegate = nil
         old.stopLoading()
+        isShowingFailureDocument = false
         old.removeFromSuperview()
         old.loadHTMLString("<html></html>", baseURL: nil)
         progressObservation?.invalidate()
@@ -151,6 +156,7 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
         isSameDocumentLoading = false
         loadProgress = 0
         loadErrorMessage = nil
+        loadFailureCode = nil
         currentURL = nil
         lastLoadURL = nil
         browserGeneration += 1
@@ -190,10 +196,12 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
     }
 
     public func load(_ url: URL) {
+        isShowingFailureDocument = false
         SnifferBridge.shared.reset()
         isLoading = true
         pageReady = false
         loadErrorMessage = nil
+        loadFailureCode = nil
         pageMatchesRule = activeParser(for: url) != nil
         lastLoadURL = url
         isUserInitiatedLoad = true
@@ -212,6 +220,7 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
     /// 用户已看过提示，清掉失败原因。
     public func clearLoadError() {
         loadErrorMessage = nil
+        loadFailureCode = nil
     }
 
     /// 站点列表或开关发生变化后，重新计算当前页面是否可解析。
@@ -287,18 +296,56 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
         decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
     ) {
         if navigationAction.targetFrame?.isMainFrame == true,
+           loadErrorMessage != nil,
+           navigationAction.request.url?.scheme == "nox-retry" || navigationAction.navigationType == .reload {
+            decisionHandler(.cancel)
+            retryLastLoad()
+            return
+        }
+        if navigationAction.targetFrame?.isMainFrame == true,
            let targetURL = navigationAction.request.url {
+            if isShowingFailureDocument, targetURL.absoluteString == "about:blank" {
+                decisionHandler(.allow)
+                return
+            }
+            isShowingFailureDocument = false
             lastLoadURL = targetURL
         }
         decisionHandler(.allow)
     }
 
+    public func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationResponse: WKNavigationResponse,
+        decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void
+    ) {
+        guard navigationResponse.isForMainFrame,
+              let response = navigationResponse.response as? HTTPURLResponse,
+              response.statusCode >= 400 else {
+            decisionHandler(.allow)
+            return
+        }
+
+        currentURL = response.url
+        lastLoadURL = response.url
+        pageMatchesRule = false
+        pageReady = false
+        isLoading = false
+        isUserInitiatedLoad = false
+        loadFailureCode = "HTTP \(response.statusCode)"
+        loadErrorMessage = String(format: L("服务器返回错误：HTTP %d"), response.statusCode)
+        decisionHandler(.cancel)
+        renderFailureDocument()
+    }
+
     public func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        if isShowingFailureDocument { return }
         // 换页清空上一页的嗅探结果
         SnifferBridge.shared.reset()
         isLoading = true
         pageReady = false
         loadErrorMessage = nil
+        loadFailureCode = nil
         parseCache = nil
         // 真正的换页（新文档）开始：旧文档连同它的脚本一起没了，
         // 同文档换页的标记不可能再收到「结束」上报，必须在这里清掉。
@@ -313,11 +360,16 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
     /// 流程，只靠 `didFinish` 容易出现「回到上一页后解析入口不出现」。
     public func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         webView.alpha = 1
+        if isShowingFailureDocument { return }
         currentURL = webView.url
         pageMatchesRule = activeParser(for: webView.url) != nil
     }
 
     public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if isShowingFailureDocument {
+            webView.alpha = 1
+            return
+        }
         webView.alpha = 1
         isLoading = false
         pageReady = true
@@ -331,6 +383,7 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
     }
 
     public func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        if isShowingFailureDocument { return }
         isLoading = false
         pageReady = pageReadyAfterFailure(error)
         pageMatchesRule = activeParser(for: webView.url) != nil
@@ -339,6 +392,7 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
     }
 
     public func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        if isShowingFailureDocument { return }
         isLoading = false
         pageReady = pageReadyAfterFailure(error)
         pageMatchesRule = activeParser(for: webView.url) != nil
@@ -367,8 +421,99 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
         if nsError.domain == NSURLErrorDomain, nsError.code == NSURLErrorCancelled { return }
         if nsError.domain == "WebKitErrorDomain", nsError.code == 102 { return }
 
+        if let failedURL = nsError.userInfo[NSURLErrorFailingURLErrorKey] as? URL {
+            lastLoadURL = failedURL
+        } else if let rawURL = nsError.userInfo[NSURLErrorFailingURLStringErrorKey] as? String,
+                  let failedURL = URL(string: rawURL) {
+            lastLoadURL = failedURL
+        }
+        loadFailureCode = "\(nsError.domain) \(nsError.code)"
         loadErrorMessage = nsError.localizedDescription
-        LogStore.shared.error("load failed \(lastLoadURL?.absoluteString ?? webView.url?.absoluteString ?? "-"): \(nsError.localizedDescription)")
+        if let failedURL = lastLoadURL {
+            currentURL = failedURL
+        }
+        LogStore.shared.error("load failed \(lastLoadURL?.absoluteString ?? webView.url?.absoluteString ?? "-"): \(nsError.localizedDescription) (\(nsError.domain) \(nsError.code))")
+        renderFailureDocument()
+    }
+
+    /// 用 WebView 自身渲染失败文档，避免导航失败时继续露出上一个网页。
+    private func renderFailureDocument() {
+        guard let failedURL = lastLoadURL else { return }
+        let title = htmlEscaped(L("无法打开该网页"))
+        let address = htmlEscaped(failedURL.absoluteString)
+        let message = htmlEscaped(loadErrorMessage ?? L("页面加载失败"))
+        let code = htmlEscaped(loadFailureCode ?? "-")
+        let retry = htmlEscaped(L("重试"))
+        let html = """
+        <!doctype html>
+        <html>
+        <head>
+            <meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>\(title)</title>
+            <style>
+                :root { color-scheme: light dark; }
+                body {
+                    font: 17px -apple-system, BlinkMacSystemFont, sans-serif;
+                    margin: 0;
+                    min-height: 100vh;
+                    display: grid;
+                    place-items: center;
+                    background: Canvas;
+                    color: CanvasText;
+                }
+                main {
+                    box-sizing: border-box;
+                    width: min(560px, 100%);
+                    padding: 32px;
+                    text-align: center;
+                }
+                h1 { font-size: 22px; margin: 18px 0; }
+                p { color: GrayText; overflow-wrap: anywhere; line-height: 1.5; }
+                .symbol { font-size: 38px; color: GrayText; }
+                .code { font: 13px ui-monospace, monospace; }
+                a {
+                    display: inline-block;
+                    margin-top: 12px;
+                    padding: 10px 20px;
+                    border-radius: 9px;
+                    background: #087eff;
+                    color: white;
+                    text-decoration: none;
+                    font-weight: 600;
+                }
+            </style>
+        </head>
+        <body>
+            <main>
+                <div class="symbol" aria-hidden="true">⚠</div>
+                <h1>\(title)</h1>
+                <p>\(address)</p>
+                <p>\(message)</p>
+                <p class="code">\(htmlEscaped(L("错误代码"))): \(code)</p>
+                <a href="nox-retry://load">\(retry)</a>
+            </main>
+        </body>
+        </html>
+        """
+        isShowingFailureDocument = true
+        isLoading = false
+        pageReady = false
+        pageMatchesRule = false
+        isUserInitiatedLoad = false
+        isSameDocumentLoading = false
+        parseCache = nil
+        SnifferBridge.shared.reset()
+        webView.alpha = 1
+        webView.loadHTMLString(html, baseURL: nil)
+    }
+
+    private func htmlEscaped(_ value: String) -> String {
+        value.replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
+            .replacingOccurrences(of: "'", with: "&#39;")
     }
 
     /// 注入到每个页面：把 SPA 换页后的新地址上报上来。

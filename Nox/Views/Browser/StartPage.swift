@@ -117,13 +117,14 @@ extension VideoBrowserView {
         showingHome = false
     }
 
-    /// Return home with a new, empty browsing session.
+    /// 显示原生首页，并保留当前网页的前进、后退历史。
     func goHome() {
         addressFocused = false
         // 回到首页时地址栏也要清空：否则会残留上一个网址，
         // 看起来像「首页其实还停在这个地址」。
         address = ""
-        parser.resetBrowser(desktopMode: appState.browserDesktopMode)
+        parser.browserWebView.stopLoading()
+        parser.browserWebView.pauseAllMediaPlayback(completionHandler: nil)
         parsedVideo = nil
         parseError = nil
         showParseSheet = false

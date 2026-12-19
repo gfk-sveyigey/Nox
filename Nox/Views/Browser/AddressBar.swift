@@ -197,24 +197,10 @@ extension VideoBrowserView {
         .accessibilityLabel(label)
     }
 
-    /// 加载中 / 加载失败的页面内提示。
-    ///
-    /// 用不透明占位盖住 WebView：WKWebView 导航失败时会保留上一个页面，
-    /// 只有盖住它，用户才能一眼看出「这个新地址没打开」，而不是弹窗叠在旧页面上。
+    /// 用户主动换页时的加载占位，避免加载期间露出上一个网页。
     @ViewBuilder
     var webStateOverlay: some View {
-        if let message = parser.loadErrorMessage {
-            ContentUnavailableView {
-                Label(L("无法打开该网页"), systemImage: "exclamationmark.triangle")
-            } description: {
-                Text(message)
-            } actions: {
-                Button(L("重试")) { parser.retryLastLoad() }
-                    .browserGlassButton()
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color(.systemBackground))
-        } else if parser.isUserInitiatedLoad {
+        if parser.isUserInitiatedLoad {
             VStack(spacing: 12) {
                 ProgressView()
                 Text(L("正在加载…"))
