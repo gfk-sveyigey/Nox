@@ -11,7 +11,7 @@
     "hosts": ["supjav.blog", "supjav.com"]
   },
   "permissions": ["page.eval", "page.title", "cookies", "http", "crypto", "log"],
-  "network": ["supjav.blog", "supjav.com", "supremejav.com", "*.supremejav.com"]
+  "network": ["supjav.blog", "*.supjav.blog", "supjav.com", "*.supjav.com", "supremejav.com", "*.supremejav.com"]
 }
 ==NoxPlugin== */
 
