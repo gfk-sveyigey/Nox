@@ -180,10 +180,6 @@ struct ContentView: View {
         }
     }
 
-    private var contextActionEnabled: Bool {
-        browserHasPage && browserAllowsMinimization && browserCanParse
-    }
-
     private func activateContextAction() {
         switch selectedTab {
         case 1:
@@ -200,9 +196,7 @@ struct ContentView: View {
     private var tabSelection: Binding<Int> {
         Binding(get: { selectedTab }, set: { value in
             if value == 3 {
-                // 解析入口是动作按钮，不允许 TabView 切到它绑定的空页面。
-                selectedTab = 0
-                if contextActionEnabled { activateContextAction() }
+                activateContextAction()
             } else {
                 selectTab(value)
             }
@@ -225,18 +219,11 @@ struct ContentView: View {
                 Tab(L("设置"), systemImage: "gearshape", value: 2) {
                     SettingsView(manager: downloadManager, aboutRequest: aboutRequest)
                 }
-                Tab(value: 3, role: .search) {
-                    Color.clear
-                        .onAppear {
-                            guard selectedTab == 3 else { return }
-                            selectedTab = 0
-                            if contextActionEnabled { activateContextAction() }
-                        }
-                } label: {
+                Tab(value: 3, role: .search) { Color.clear } label: {
                         Label(contextActionTitle, systemImage: contextActionImage)
                     }
             }
-            .background(ParseTabAvailability(isEnabled: contextActionEnabled) { activateContextAction() })
+            .background(ParseTabAvailability(isEnabled: true) { activateContextAction() })
         } else {
             TabView(selection: tabSelection) {
                 browser.tabItem { Label(L("浏览"), systemImage: "safari") }.tag(0)
@@ -248,7 +235,7 @@ struct ContentView: View {
                     .tabItem { Label(contextActionTitle, systemImage: contextActionImage) }
                     .tag(3)
             }
-            .background(ParseTabAvailability(isEnabled: contextActionEnabled) { activateContextAction() })
+            .background(ParseTabAvailability(isEnabled: true) { activateContextAction() })
         }
     }
 
