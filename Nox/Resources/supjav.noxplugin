@@ -105,13 +105,29 @@ Nox.register({
     let streams = extractStreams(html);
 
     // SupJAV 的详情页通常只提供 data-link token，真实媒体地址由 supjav.php 返回。
-    const tokenRegex = /data-link\s*=\s*["']([^"']+)["']/gi;
     const tokens = [];
+    const anchorRegex = /<a\b[^>]*data-link\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
     let tokenMatch;
-    while ((tokenMatch = tokenRegex.exec(String(html || ""))) !== null) {
+    while ((tokenMatch = anchorRegex.exec(String(html || ""))) !== null) {
       const token = tokenMatch[1].trim();
-      if (token && tokens.indexOf(token) < 0) tokens.push(token);
+      const name = String(tokenMatch[2] || "")
+        .replace(/<[^>]+>/g, " ")
+        .replace(/\s+/g, " ")
+        .trim() || ("线路 " + String(tokens.length + 1));
+      if (token && !tokens.some(function (item) { return item.token === token; })) {
+        tokens.push({token: token, name: name});
+      }
       if (tokens.length >= 12) break;
+    }
+    if (!tokens.length) {
+      const tokenRegex = /data-link\s*=\s*["']([^"']+)["']/gi;
+      while ((tokenMatch = tokenRegex.exec(String(html || ""))) !== null) {
+        const token = tokenMatch[1].trim();
+        if (token && !tokens.some(function (item) { return item.token === token; })) {
+          tokens.push({token: token, name: "线路 " + String(tokens.length + 1)});
+        }
+        if (tokens.length >= 12) break;
+      }
     }
 
     const apiMatch = String(html || "").match(/https?:\/\/[a-zA-Z0-9.-]+\/supjav\.php[^"'<>\s]*/i);
@@ -119,7 +135,7 @@ Nox.register({
     const pageURL = ctx.url;
 
     for (let i = 0; i < tokens.length && streams.length < 16; i++) {
-      const reversed = tokens[i].split("").reverse().join("");
+      const reversed = tokens[i].token.split("").reverse().join("");
       const requestURL = embedAPI + (embedAPI.indexOf("?") >= 0 ? "&" : "?") +
         "c=" + encodeURIComponent(reversed);
       try {
@@ -145,7 +161,10 @@ Nox.register({
         }
         const found = extractStreams(response.body || "");
         if (!found.length && response.url && response.url !== requestURL) {
-          found.push({quality: "auto", url: response.url});
+          found.push({quality: tokens[i].name, url: response.url});
+        }
+        for (let k = 0; k < found.length; k++) {
+          found[k].quality = tokens[i].name;
         }
         for (let j = 0; j < found.length && streams.length < 16; j++) {
           if (!streams.some(function (item) { return item.url === found[j].url; })) {
@@ -158,11 +177,11 @@ Nox.register({
     }
 
     await ctx.log("info", "SupJAV 媒体地址提取完成，数量=" + String(streams.length));
+    const title = await ctx.page.title();
     if (!streams.length) {
-      throw new Error("当前页面和 SupJAV 播放接口都没有找到视频地址");
+      return {title: title || undefined, variants: []};
     }
 
-    const title = await ctx.page.title();
     return {
       title: title || undefined,
       variants: streams.slice(0, 16).map(function (stream) {

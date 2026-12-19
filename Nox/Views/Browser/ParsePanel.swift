@@ -42,6 +42,12 @@ extension VideoBrowserView {
                         }
                     }
                     .listStyle(.plain)
+                } else if parsedVideo != nil {
+                    ContentUnavailableView(
+                        L("没有找到视频"),
+                        systemImage: "video.slash",
+                        description: Text(L("当前页面没有可下载的视频地址。"))
+                    )
                 } else {
                     ContentUnavailableView(
                         L("解析失败"),

@@ -121,11 +121,10 @@ Nox.register({
       throw error;
     }
 
-    if (!streams.length) {
-      throw new Error("当前页面中没有找到 HLS 地址，请等待播放器加载后重试");
-    }
-
     const title = await ctx.page.title();
+    if (!streams.length) {
+      return {title: title || undefined, variants: []};
+    }
     return {
       title: title || undefined,
       variants: streams.slice(0, 16).map(function (stream) {

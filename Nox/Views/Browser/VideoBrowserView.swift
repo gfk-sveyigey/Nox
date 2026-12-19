@@ -75,6 +75,15 @@ struct VideoBrowserView: View {
         self.parseRequest = parseRequest
     }
 
+    func scheduleAutomaticParse() {
+        guard !showingHome, !isUsingGenericSniffer else { return }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard parser.canParseCurrentPage, !isParsing else { return }
+            await parse()
+        }
+    }
+
     var browserTopBackdrop: some View {
         GeometryReader { geometry in
             let top = geometry.safeAreaInsets.top
@@ -162,6 +171,12 @@ struct VideoBrowserView: View {
             // 地址栏跟随 WebView 的实际地址：页面内点链接、重定向、后退/前进都会更新。
             .onChange(of: parser.currentURL) { _, newValue in
                 syncAddress(with: newValue)
+                parsedVideo = nil
+                parseError = nil
+                scheduleAutomaticParse()
+            }
+            .onChange(of: parser.pageReady) { _, ready in
+                if ready { scheduleAutomaticParse() }
             }
             // 导入 / 删除插件或调整匹配顺序后，立即刷新当前页面能否解析。
             // 监听 revision 而不是只比较 id 列表：同 id 插件原位更新时

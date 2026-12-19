@@ -49,6 +49,7 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
     private let pageLoadingBridge: PageLoadingBridge
     private let sites: SiteAvailabilityProviding
     private let registry: VideoSiteParserRegistry
+    private var parseCache: (url: URL, parserID: String, video: ParsedVideo)?
 
     public init(
         sites: SiteAvailabilityProviding,
@@ -94,6 +95,7 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
         pageLoadingBridge.isCurrentWebView = { [weak self] in self?.webView === $0 }
         pageURLBridge.onURLChange = { [weak self] url in
             self?.currentURL = url
+            self?.parseCache = nil
         }
         pageLoadingBridge.onLoadingChange = { [weak self] loading in
             self?.isSameDocumentLoading = loading
@@ -145,6 +147,7 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
         pageReady = false
         pageMatchesRule = false
         isUserInitiatedLoad = false
+        parseCache = nil
         isSameDocumentLoading = false
         loadProgress = 0
         loadErrorMessage = nil
@@ -216,7 +219,7 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
         pageMatchesRule = activeParser(for: webView.url) != nil
     }
 
-    public func parseCurrentPage() async throws -> ParsedVideo {
+    public func parseCurrentPage(forceRefresh: Bool = false) async throws -> ParsedVideo {
         guard canParseCurrentPage else {
             if !pageMatchesRule { throw ParserError.unsupportedURL }
             throw ParserError.pageLoadFailed(L("页面尚未加载完成。"))
@@ -225,6 +228,13 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
         guard let pageURL = webView.url else { throw ParserError.invalidURL }
         guard let siteParser = activeParser(for: pageURL) else {
             throw ParserError.unsupportedURL
+        }
+
+        if !forceRefresh,
+           let cached = parseCache,
+           cached.url == pageURL,
+           cached.parserID == siteParser.identifier {
+            return cached.video
         }
 
         let page = WKWebPageContext(webView: webView)
@@ -237,12 +247,12 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
                                 url: variant.url, metadata: metadata, suggestedTitle: variant.suggestedTitle)
         }
 
-        guard !variants.isEmpty else { throw ParserError.noVideoVariants }
-
         let pageTitle = await page.documentTitle() ?? pageURL.host ?? "Video"
         let title = variants.compactMap(\.suggestedTitle).first(where: { !$0.isEmpty }) ?? pageTitle
+        let result = ParsedVideo(title: title, pageURL: pageURL, variants: variants)
+        parseCache = (url: pageURL, parserID: siteParser.identifier, video: result)
         LogStore.shared.info("parsed \(variants.count) variant(s) on \(pageURL.absoluteString)")
-        return ParsedVideo(title: title, pageURL: pageURL, variants: variants)
+        return result
     }
 
     /// 供下载请求复用：当前页面的 Cookie 头。
@@ -277,6 +287,7 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
         isLoading = true
         pageReady = false
         loadErrorMessage = nil
+        parseCache = nil
         // 真正的换页（新文档）开始：旧文档连同它的脚本一起没了，
         // 同文档换页的标记不可能再收到「结束」上报，必须在这里清掉。
         isSameDocumentLoading = false

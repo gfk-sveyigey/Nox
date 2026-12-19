@@ -63,7 +63,7 @@ extension VideoBrowserView {
         defer { isParsing = false }
 
         do {
-            let video = try await parser.parseCurrentPage()
+            let video = try await parser.parseCurrentPage(forceRefresh: false)
             parsedVideo = video
 
         } catch {
@@ -81,7 +81,7 @@ extension VideoBrowserView {
         defer { isParsing = false }
 
         do {
-            parsedVideo = try await parser.parseCurrentPage()
+            parsedVideo = try await parser.parseCurrentPage(forceRefresh: true)
         } catch {
             parsedVideo = nil
             parseError = error.localizedDescription

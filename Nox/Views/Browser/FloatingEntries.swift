@@ -54,7 +54,6 @@ extension VideoBrowserView {
         if isSnifferBadgeVisible {
             showSniffer = true
         } else {
-            parsedVideo = nil
             parseError = nil
             showParseSheet = true
             Task { await parse() }
