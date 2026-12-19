@@ -64,7 +64,7 @@ extension VideoBrowserView {
 
     var canOpenParsePanel: Bool {
         !showingHome && parser.loadErrorMessage == nil && !parser.isUserInitiatedLoad
-            && !isParsing && (isParseBadgeVisible || isSnifferBadgeVisible)
+            && !isParsing && (isParseBadgeVisible || isUsingGenericSniffer)
     }
 
     func openParsePanel() {
