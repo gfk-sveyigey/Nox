@@ -187,8 +187,14 @@ struct ContentView: View {
         case 2:
             aboutRequest = UUID()
         default:
-            // 当前页面没有通用嗅探或具名解析能力时，解析入口保持静默。
-            guard browserHasPage, browserAllowsMinimization, browserCanParse else { return }
+            guard browserHasPage, browserAllowsMinimization else {
+                actionNotice = L("当前页面暂无可解析的内容。")
+                return
+            }
+            guard browserCanParse else {
+                actionNotice = L("解析未完成。")
+                return
+            }
             parseRequest = UUID()
         }
     }
