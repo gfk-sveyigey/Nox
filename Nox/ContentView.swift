@@ -247,9 +247,13 @@ struct ContentView: View {
                 Tab(L("设置"), systemImage: "gearshape", value: 2) {
                     SettingsView(manager: downloadManager, aboutRequest: aboutRequest)
                 }
-                ForEach([contextActionTab]) { actionTab in
+                ForEach([contextActionTab], id: \.title) { actionTab in
                     Tab(value: 3, role: .search) { Color.clear } label: {
-                        Label(actionTab.title, systemImage: actionTab.image)
+                        Label {
+                            Text(actionTab.title)
+                        } icon: {
+                            ContextActionSymbol(name: actionTab.image, isBrowserSelected: selectedTab == 0)
+                        }
                     }
                 }
             }
@@ -332,6 +336,43 @@ private struct ContextActionTab: Identifiable {
     let image: String
 
     var id: String { "\(title)|\(image)" }
+}
+
+/// Animate state changes inside the icon while preserving the native tab item.
+@available(iOS 26.0, *)
+private struct ContextActionSymbol: View {
+    let name: String
+    let isBrowserSelected: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var displayedName: String
+
+    init(name: String, isBrowserSelected: Bool) {
+        self.name = name
+        self.isBrowserSelected = isBrowserSelected
+        _displayedName = State(initialValue: name)
+    }
+
+    var body: some View {
+        ZStack {
+            Image(systemName: displayedName)
+                .id(displayedName)
+                .transition(.asymmetric(
+                    insertion: .symbolEffect(.drawOn),
+                    removal: .symbolEffect(.drawOff)
+                ))
+        }
+        .onChange(of: name) { _, newName in
+            var transaction = Transaction()
+            if isBrowserSelected && !reduceMotion {
+                transaction.animation = .easeInOut(duration: 0.4)
+            } else {
+                transaction.disablesAnimations = true
+            }
+            withTransaction(transaction) {
+                displayedName = newName
+            }
+        }
+    }
 }
 
 /// Keep action-tab interception and availability in UIKit while SwiftUI owns its label.
