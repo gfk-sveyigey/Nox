@@ -3,68 +3,152 @@
   "apiVersion": 1,
   "id": "com.missav",
   "name": "MissAV",
-  "version": "1.0.0",
-  "description": "播放页解析 · 自动提取媒体地址",
+  "version": "1.2.0",
+  "description": "读取播放页 HTML 并提取 HLS 地址",
   "icon": "play.rectangle",
   "match": {
-    "schemes": [
-      "https"
-    ],
-    "hosts": [
-      "missav.live",
-      "missav.ws"
-    ]
+    "schemes": ["https"],
+    "hosts": ["missav.live", "missav.ws"]
   },
-  "permissions": [
-    "page.eval"
-  ]
+  "permissions": ["http", "cookies", "page.title", "log"],
+  "network": ["missav.live", "missav.ws"]
 }
 ==NoxPlugin== */
 
 Nox.register({
   async parse(ctx) {
-    const raw = await ctx.page.eval(`(() => {
-      try {
-      var titleNode = document.querySelector('meta[property="og:title"]');
-      var title = (titleNode && titleNode.getAttribute("content")) || document.title || "";
-      var urls = [];
-      function add(value, type) { if (typeof value === "string" && value) urls.push({url: value, type: type || ""}); }
-      var videos = document.querySelectorAll("video");
-      for (var i = 0; i < videos.length; i++) {
-        var video = videos[i];
-        add(video.currentSrc || video.src, "video");
-        var sources = video.querySelectorAll("source[src]");
-        for (var j = 0; j < sources.length; j++) add(sources[j].src, sources[j].getAttribute("type") || "");
+    function unpackDeanEdwards(html) {
+      const unpackedChunks = [];
+      const packerRegex =
+        /eval\(function\(p,a,c,k,e,[dr]\)\{[\s\S]*?\}\(\s*(['"])([\s\S]*?)\1\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(['"])([\s\S]*?)\5\.split\(['"]\|['"]\)/g;
+
+      let match;
+      while ((match = packerRegex.exec(html)) !== null) {
+        try {
+          const payload = match[2].replace(/\\'/g, "'").replace(/\\"/g, '"');
+          const radix = parseInt(match[3], 10);
+          const count = parseInt(match[4], 10);
+          const symtab = match[6].split("|");
+          if (!Number.isInteger(radix) || radix < 2 || radix > 62 || !Number.isInteger(count) || count < 1 || count > 65536 || !symtab.length) continue;
+
+          const encodeBase = function (num, base) {
+            const chars = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+            const first = num < base ? "" : encodeBase(Math.floor(num / base), base);
+            const rem = num % base;
+            const ch = rem > 35 ? String.fromCharCode(rem + 29) : chars.charAt(rem);
+            return first + ch;
+          };
+
+          const dict = new Map();
+          for (let i = count - 1; i >= 0; i--) {
+            const key = encodeBase(i, radix);
+            dict.set(key, symtab[i] || key);
+          }
+
+          const unpacked = payload.replace(/\b\w+\b/g, word =>
+            dict.has(word) ? dict.get(word) : word
+          );
+          unpackedChunks.push(unpacked);
+        } catch (_) {}
       }
-      var metas = document.querySelectorAll('meta[property="og:video"], meta[property="og:video:url"]');
-      for (var m = 0; m < metas.length; m++) add(metas[m].getAttribute("content"), "video");
-      return JSON.stringify({title: title, urls: urls});      } catch (error) {
-        return JSON.stringify({__error: String(error && (error.stack || error.message) || error)});
+
+      return unpackedChunks.join("\n");
+    }
+
+    /**
+     * 从视频详情/播放页 HTML 中提取所有可用的 HLS (.m3u8) 线路
+     * 结合：
+     * 1) Dean Edwards Packer 解包提取 surrit.com / playlist.m3u8 与分清晰度流
+     * 2) 页面明确公布的 HLS 直链；不推测 UUID 对应的资源路径
+     */
+    function extractMissAvStreams(html) {
+      const streams = [];
+      const seenUrls = new Set();
+      const seenIds = new Set();
+
+      function addStream(id, name, url) {
+        if (!url) return;
+        const cleaned = String(url)
+          .replace(/\\\//g, "/")
+          .replace(/\\u0026/gi, "&")
+          .trim();
+        if (!/^https?:\/\/[^\s"'<>]+\.m3u8(?:\?[^\s"'<>]*)?$/i.test(cleaned)) return;
+        if (seenUrls.has(cleaned)) return;
+        seenUrls.add(cleaned);
+        let uniqueId = id, suffix = 2;
+        while (seenIds.has(uniqueId)) uniqueId = id + "-" + suffix++;
+        seenIds.add(uniqueId);
+        streams.push({ id: uniqueId, quality: id, name: name, url: cleaned });
       }
-    })()`);
-    let result;
-    try {
-      result = typeof raw === "string" ? JSON.parse(raw) : raw;
-    } catch (error) {
-      throw new Error(String(error && (error.stack || error.message) || error));
+
+      const unpacked = unpackDeanEdwards(html);
+      const combined = (unpacked + "\n" + String(html || ""))
+        .replace(/\\\//g, "/").replace(/\\u0026/gi, "&");
+
+      // 1. 直接匹配已解包或原始文本中的完整 m3u8 URL
+      const m3u8Regex = /(https?:\\?\/\\?\/[^\s"'<>\\]+\.m3u8(?:\?[^\s"'<>\\]*)?)/gi;
+      let m;
+      while ((m = m3u8Regex.exec(combined)) !== null) {
+        const rawUrl = m[1].replace(/\\\//g, "/");
+        if (/playlist\.m3u8/i.test(rawUrl)) {
+          addStream("auto", "自动 (Master HLS)", rawUrl);
+        } else if (/1080p|1920x1080/i.test(rawUrl)) {
+          addStream("1080p", "1080p 高清", rawUrl);
+        } else if (/720p|1280x720/i.test(rawUrl)) {
+          addStream("720p", "720p 清晰", rawUrl);
+        } else if (/480p|842x480|854x480/i.test(rawUrl)) {
+          addStream("480p", "480p 流畅", rawUrl);
+        } else if (/360p|640x360/i.test(rawUrl)) {
+          addStream("360p", "360p 极速", rawUrl);
+        } else {
+          addStream("stream-" + (streams.length + 1), "默认线路", rawUrl);
+        }
+      }
+
+      // 只返回页面明确公布的媒体地址，不用封面、会话 UUID 推测线路或清晰度。
+
+      return streams;
     }
-    if (result && result.__error) throw new Error(result.__error);
-    const variants = [], seen = new Set();
-    const items = result && result.urls ? result.urls : [];
-    for (const item of items) {
-      let url;
-      try { url = new URL(item.url, ctx.url); } catch { continue; }
-      if (!/^https?:$/.test(url.protocol) || seen.has(url.href)) continue;
-      const match = url.pathname.match(/\.(m3u8|mp4|webm|mov|ts)(?:$|\?)/i);
-      const ext = match ? match[1].toLowerCase() : "";
-      const type = String(item.type || "").toLowerCase();
-      if (!ext && !/(mpegurl|x-mpegurl)/.test(type)) continue;
-      seen.add(url.href);
-      const format = ext === "m3u8" || /mpegurl/.test(type) ? "m3u8" : (ext || "mp4");
-      variants.push({quality: "auto", format: format, url: url.href});
-      if (variants.length >= 16) break;
+
+
+    const pageURL = ctx.url;
+    const cookie = await ctx.cookies(pageURL);
+    const headers = {
+      "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+      "Accept-Language": "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7",
+      "Referer": pageURL,
+      "User-Agent": ctx.userAgent || ""
+    };
+    if (cookie) headers.Cookie = cookie;
+
+    const response = await ctx.http.request({
+      url: pageURL,
+      method: "GET",
+      headers: headers,
+      useCookies: true,
+      responseType: "text",
+      timeoutMs: 20000
+    });
+
+    if (response.status < 200 || response.status >= 300) {
+      throw new Error("播放页请求失败：HTTP " + response.status);
     }
-    if (!variants.length) throw new Error("没有找到视频地址，请确认播放器已加载后重试");
-    return {title: result && result.title ? result.title : undefined, variants: variants};
+
+    const streams = extractStreams(response.body || "");
+    if (!streams.length) {
+      throw new Error("播放页中没有找到 HLS 地址");
+    }
+
+    const title = await ctx.page.title();
+    return {
+      title: title || undefined,
+      variants: streams.slice(0, 16).map(function (stream) {
+        return {
+          quality: stream.quality,
+          format: "m3u8",
+          url: stream.url
+        };
+      })
+    };
   }
 });
