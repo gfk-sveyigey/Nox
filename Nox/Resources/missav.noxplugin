@@ -3,7 +3,7 @@
   "apiVersion": 1,
   "id": "com.missav",
   "name": "MissAV",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "读取播放页 HTML 并提取 HLS 地址",
   "icon": "play.rectangle",
   "match": {
@@ -121,13 +121,44 @@ Nox.register({
       throw error;
     }
 
-    const title = await ctx.page.title();
+    let code = "";
+    try {
+      const pageCode = await ctx.page.eval(`(() => {
+        // MissAV 详情信息的固定树结构：
+        // div.text-secondary > span(标签) + span.font-medium(值)
+        const rows = document.querySelectorAll("div.text-secondary");
+        for (const row of rows) {
+          const children = Array.from(row.children);
+          if (children.length < 2) continue;
+          const label = children[0];
+          const value = children[1];
+          if (!label || !value || label.tagName.toLowerCase() !== "span") continue;
+          if (!value.classList.contains("font-medium")) continue;
+
+          const labelText = String(label.textContent || "")
+            .replace(/[\s:：]+$/g, "")
+            .trim()
+            .toLowerCase();
+          if (labelText === "code" || labelText === "番号") {
+            return String(value.textContent || "").replace(/\s+/g, " ").trim();
+          }
+        }
+        return "";
+      })()`);
+      code = String(pageCode || "").trim();
+      if (code) await ctx.log("info", "MissAV 读取番号：" + code);
+    } catch (error) {
+      await ctx.log("warning", "读取 MissAV 番号失败：" + String(error));
+    }
+
+    const pageTitle = await ctx.page.title();
+    const displayTitle = code || pageTitle || undefined;
     if (!streams.length) {
       await ctx.log("info", "MissAV 提取到 0 条媒体地址");
-      return {title: title || undefined, variants: []};
+      return {title: displayTitle, variants: []};
     }
     return {
-      title: title || undefined,
+      title: displayTitle,
       variants: streams.slice(0, 16).map(function (stream) {
         return {
           quality: stream.quality,
