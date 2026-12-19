@@ -9,7 +9,7 @@ import UniformTypeIdentifiers
 final class ShareViewController: UIViewController {
     private enum SharedPayload {
         case web(URL)
-        case plugin(Data)
+        case plugin([Data])
         /// 分享的是文件，但后缀不是 `.noxplugin`。
         case invalidFile
         /// 看起来是插件文件，但没能读取内容。
@@ -112,7 +112,7 @@ final class ShareViewController: UIViewController {
                 guard let self else { return }
 
                 if let data {
-                    NSLog("NoxShare: plugin payload %ld bytes", data.count)
+                    NSLog("NoxShare: plugin payloads %ld", data.count)
                     completion(.plugin(data))
                     return
                 }
@@ -531,14 +531,14 @@ final class ShareViewController: UIViewController {
 
     /// 分享扩展先把插件写进 App Group 收件箱，再直接唤起宿主 App。
     /// 这样即使系统拒绝跳转，插件也不会丢；下次打开 Nox 仍会自动导入。
-    private func importAndOpenHostApp(_ data: Data) {
+    private func importAndOpenHostApp(_ data: [Data]) {
         statusLabel.text = NSLocalizedString("正在打开 Nox…", comment: "Share extension opening status")
 
-        if let stored = SharedPluginInbox.store(data) {
+        let stored = data.compactMap { SharedPluginInbox.store($0) }
+        if !stored.isEmpty {
             NSLog(
                 "NoxShare: plugin saved to shared inbox %@ (%ld bytes)",
-                stored.lastPathComponent,
-                data.count
+                stored.count
             )
             openPluginImportURL { [weak self] in
                 self?.showSavedMessage()
@@ -547,7 +547,7 @@ final class ShareViewController: UIViewController {
         }
 
         NSLog("NoxShare: shared inbox unavailable, falling back to URL payload")
-        openHostAppForPluginViaURL(data)
+        if let first = data.first { openHostAppForPluginViaURL(first) }
     }
 
     private func openPluginImportURL(onFailure: @escaping () -> Void) {
