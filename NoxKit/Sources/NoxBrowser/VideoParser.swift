@@ -338,6 +338,17 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
             decisionHandler(.allow)
             return
         }
+
+        // Cloudflare verification pages intentionally arrive as HTTP 403. They
+        // must reach WebKit so their challenge JavaScript can run and set the
+        // clearance cookie; replacing them with Nox's error document prevents
+        // the verification flow from starting.
+        if response.value(forHTTPHeaderField: "cf-mitigated")?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() == "challenge" {
+            decisionHandler(.allow)
+            return
+        }
         decisionHandler(.cancel)
         renderFailureDocument(LoadFailure(
             url: failedURL,
