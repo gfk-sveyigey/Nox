@@ -92,7 +92,7 @@ Nox.register({
     let html;
     try {
       html = await ctx.page.eval(
-        "document.documentElement ? document.documentElement.innerHTML : \\\"\\\""
+        "document.documentElement ? document.documentElement.innerHTML : \"\""
       );
     } catch (error) {
       await ctx.log("warning", "读取当前页面 HTML 失败：" + String(error));
