@@ -10,7 +10,8 @@
     "schemes": ["https"],
     "hosts": ["supjav.blog", "supjav.com"]
   },
-  "permissions": ["page.eval", "page.title", "crypto", "log"]
+  "permissions": ["page.eval", "page.title", "cookies", "http", "crypto", "log"],
+  "network": ["supjav.blog", "supjav.com", "supremejav.com", "*.supremejav.com"]
 }
 ==NoxPlugin== */
 
@@ -99,20 +100,62 @@ Nox.register({
       throw error;
     }
 
-    await ctx.log("info", "页面 HTML 已读取，长度=" + String(String(html || "").length));
+    await ctx.log("info", "详情页 HTML 已读取，长度=" + String(String(html || "").length));
 
-    let streams;
-    try {
-      streams = extractStreams(html);
-      await ctx.log("info", "媒体地址提取完成，数量=" + String(streams.length));
-    } catch (error) {
-      await ctx.log("error", "媒体地址提取异常：" + String(error && (error.stack || error.message) || error));
-      throw error;
+    let streams = extractStreams(html);
+
+    // SupJAV 的详情页通常只提供 data-link token，真实媒体地址由 supjav.php 返回。
+    const tokenRegex = /data-link\s*=\s*["']([^"']+)["']/gi;
+    const tokens = [];
+    let tokenMatch;
+    while ((tokenMatch = tokenRegex.exec(String(html || ""))) !== null) {
+      const token = tokenMatch[1].trim();
+      if (token && tokens.indexOf(token) < 0) tokens.push(token);
+      if (tokens.length >= 12) break;
     }
 
+    const apiMatch = String(html || "").match(/https?:\/\/[a-zA-Z0-9.-]+\/supjav\.php[^"'<>\s]*/i);
+    const embedAPI = apiMatch ? apiMatch[0] : "https://lk1.supremejav.com/supjav.php";
+    const pageURL = ctx.url;
+
+    for (let i = 0; i < tokens.length && streams.length < 16; i++) {
+      const reversed = tokens[i].split("").reverse().join("");
+      const requestURL = embedAPI + (embedAPI.indexOf("?") >= 0 ? "&" : "?") +
+        "c=" + encodeURIComponent(reversed);
+      try {
+        const cookie = await ctx.cookies(requestURL);
+        const headers = {
+          "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+          "Referer": pageURL,
+          "User-Agent": ctx.userAgent || ""
+        };
+        if (cookie) headers.Cookie = cookie;
+        const response = await ctx.http.request({
+          url: requestURL,
+          method: "GET",
+          headers: headers,
+          useCookies: true,
+          responseType: "text",
+          timeoutMs: 20000
+        });
+        if (response.status < 200 || response.status >= 300) {
+          await ctx.log("warning", "播放器接口 HTTP " + String(response.status));
+          continue;
+        }
+        const found = extractStreams(response.body || "");
+        for (let j = 0; j < found.length && streams.length < 16; j++) {
+          if (!streams.some(function (item) { return item.url === found[j].url; })) {
+            streams.push(found[j]);
+          }
+        }
+      } catch (error) {
+        await ctx.log("warning", "播放器接口请求失败：" + String(error));
+      }
+    }
+
+    await ctx.log("info", "SupJAV 媒体地址提取完成，数量=" + String(streams.length));
     if (!streams.length) {
-      await ctx.log("warning", "当前页面没有匹配到媒体地址");
-      throw new Error("当前页面中没有找到视频地址，请等待播放器加载后重试");
+      throw new Error("当前页面和 SupJAV 播放接口都没有找到视频地址");
     }
 
     const title = await ctx.page.title();
