@@ -327,7 +327,7 @@ private struct ParseTabAvailability: UIViewControllerRepresentable {
         func tabBarController(_ tabBarController: UITabBarController,
                               shouldSelect viewController: UIViewController) -> Bool {
             if let controllers = tabBarController.viewControllers,
-               controllers.count >= 4, controllers.last === viewController {
+               controllers.count == 4, controllers[3] === viewController {
                 if actionEnabled { onParse?() }
                 return false
             }
