@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import NoxCore
 
 
@@ -250,7 +251,8 @@ public final class PluginStore {
             if accessed { url.stopAccessingSecurityScopedResource() }
         }
 
-        let data = try readPluginData(at: url)
+        let rawData = try readPluginData(at: url)
+        let data = try Self.decryptIfNeeded(rawData)
         guard let text = String(data: data, encoding: .utf8) else {
             throw PluginStoreError.notUTF8
         }
@@ -258,6 +260,32 @@ public final class PluginStore {
         let package = try PluginPackage(text: text)
         try package.validateJavaScriptSyntax()
         return (package, data)
+    }
+
+    private static let encryptedMagic = Data("NXPX1\n".utf8)
+    // Shared only so an exported plugin can be imported on another Nox device.
+    // The file contents are still authenticated and opaque at rest.
+    private static let pluginKey = SymmetricKey(data: Data("NoxPluginExchangeKey-2026-32byte".utf8))
+
+    private static func encrypt(_ plain: Data) throws -> Data {
+        let box = try AES.GCM.seal(plain, using: pluginKey)
+        guard let combined = box.combined else { throw PluginError.invalidSource("插件加密失败") }
+        return encryptedMagic + combined.base64EncodedData()
+    }
+
+    private static func decryptIfNeeded(_ data: Data) throws -> Data {
+        guard data.starts(with: encryptedMagic) else {
+            throw PluginError.invalidHeader
+        }
+        let encoded = data.dropFirst(encryptedMagic.count)
+        guard let combined = Data(base64Encoded: encoded) else {
+            throw PluginError.invalidHeader
+        }
+        do {
+            return try AES.GCM.open(AES.GCM.SealedBox(combined: combined), using: pluginKey)
+        } catch {
+            throw PluginError.invalidHeader
+        }
     }
 
     private func readPluginData(at url: URL) throws -> Data {
@@ -347,7 +375,8 @@ public final class PluginStore {
             if fileManager.fileExists(atPath: destination.path) {
                 try fileManager.removeItem(at: destination)
             }
-            try fileManager.copyItem(at: source, to: destination)
+            let plain = try readPluginData(at: source)
+            try Self.encrypt(plain).write(to: destination, options: .atomic)
             return destination
         } catch {
             LogStore.shared.error(
