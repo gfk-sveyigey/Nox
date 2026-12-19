@@ -320,7 +320,7 @@ struct SiteSettingsView: View {
                     : L("内置单文件插件"))
                 : parts.joined(separator: " · ")
 
-            return (subtitle, "puzzlepiece.extension")
+            return (subtitle, parser.isBundledPlugin ? "puzzlepiece.extension.fill" : "puzzlepiece.extension")
         }
 
         return (L("内置解析器"), "bolt.horizontal.circle")

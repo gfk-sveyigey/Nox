@@ -5,7 +5,7 @@
   "name": "SupJAV",
   "version": "1.2.0",
   "description": "读取当前播放页并提取视频地址",
-  "icon": "play.rectangle",
+  "icon": "puzzlepiece.extension.fill",
   "match": {
     "schemes": ["https"],
     "hosts": ["supjav.blog", "supjav.com"]
