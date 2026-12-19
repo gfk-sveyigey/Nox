@@ -73,7 +73,22 @@ final class IncomingURLCenter: ObservableObject {
             $0.standardizedFileURL.path == path
         }) else { return }
 
-        deferredFileURLs.append(url)
+        // Files.app may provide a security-scoped URL whose access expires before
+        // the UI is ready. Copy it while the open-url callback still owns access.
+        // The importer then reads a stable private copy from tmp.
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+        var queuedURL = url
+        do {
+            let copy = FileManager.default.temporaryDirectory
+                .appendingPathComponent("nox-plugin-\(UUID().uuidString)-\(url.lastPathComponent)")
+            try FileManager.default.copyItem(at: url, to: copy)
+            queuedURL = copy
+        } catch {
+            LogStore.shared.warning("file open copy failed; keeping original URL: \(error.localizedDescription)")
+        }
+
+        deferredFileURLs.append(queuedURL)
         LogStore.shared.info("file open queued: \(url.lastPathComponent)")
         deliverDeferredFileImports()
     }
