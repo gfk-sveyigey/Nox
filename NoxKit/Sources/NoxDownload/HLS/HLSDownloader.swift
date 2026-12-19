@@ -64,7 +64,7 @@ final class HLSDownloader {
         self.segmentLoader = segmentLoader
     }
 
-    /// - Returns: 合并完成的暂存文件 URL，由调用方搬到 `Documents/`
+    /// - Returns: 合并完成的暂存文件及其实际格式，由调用方搬到 `Documents/`
     func download(
         recordID: UUID,
         playlistURL: URL,
@@ -72,7 +72,7 @@ final class HLSDownloader {
         cookieHeader: String?,
         userAgent: String?,
         onProgress: (@Sendable (Progress) -> Void)? = nil
-    ) async throws -> URL {
+    ) async throws -> HLSOutput {
         let fileManager = FileManager.default
         // 捕获成局部值：分片下载在 @Sendable 闭包里执行，
         // 直接读实例属性会让闭包间接捕获整个 HLSDownloader。
@@ -324,7 +324,7 @@ final class HLSDownloader {
 
         // 分片目录由 finishHLS 在确认写入成品后统一清理：
         // 旧 run 在这里删会把新 run 正在续传的分片一起删掉。
-        return merged
+        return try await HLSOutput.prepare(merged)
     }
 
     // MARK: - 续传辅助

@@ -99,7 +99,7 @@ extension DownloadManager {
                 return
             }
 
-            finishHLS(recordID: id, token: token, mergedFile: merged)
+            finishHLS(recordID: id, token: token, output: merged)
         } catch is CancellationError {
             // 暂停 / 删除 / 重试时令牌已失效，调用方已经改过状态并清了统计
             return
@@ -132,7 +132,7 @@ extension DownloadManager {
         }
     }
 
-    func finishHLS(recordID: UUID, token: UUID, mergedFile: URL) {
+    func finishHLS(recordID: UUID, token: UUID, output: HLSOutput) {
         guard isCurrentRun(recordID, token: token) else {
             // 合并结果保留在暂存目录，下一次 run 可以直接复用。
             return
@@ -167,13 +167,13 @@ extension DownloadManager {
                 withIntermediateDirectories: true
             )
 
-            // 合并结果统一是 MP4 容器（TS / fMP4 分片拼接后由系统播放器识别）
             let fallback = "\(record.title)-\(record.quality).mp4"
-            let filename = Self.uniqueFilename(record.desiredFilename ?? fallback)
+            let proposed = Self.safeFilename(record.desiredFilename ?? fallback)
+            let stem = URL(fileURLWithPath: proposed).deletingPathExtension().lastPathComponent
+            let filename = Self.uniqueFilename("\(stem.prefix(176)).\(output.fileExtension)")
             let destination = directory.appendingPathComponent(filename)
 
-            try? FileManager.default.removeItem(at: destination)
-            try FileManager.default.moveItem(at: mergedFile, to: destination)
+            try FileManager.default.moveItem(at: output.url, to: destination)
 
             // 合并结果是 0 字节说明清单/分片早就失效了，不能当成成功
             let mergedSize = DownloadStorage.fileSize(at: destination)
@@ -194,8 +194,10 @@ extension DownloadManager {
             record.errorMessage = String(format: L("保存文件失败：%@"), error.localizedDescription)
         }
 
-        try? FileManager.default.removeItem(at: DownloadStorage.partsDirectory(for: recordID))
-        try? FileManager.default.removeItem(at: DownloadStorage.stagingDirectory(for: recordID))
+        if record.status == .finished {
+            try? FileManager.default.removeItem(at: DownloadStorage.partsDirectory(for: recordID))
+            try? FileManager.default.removeItem(at: DownloadStorage.stagingDirectory(for: recordID))
+        }
 
         clearTransferStats(for: recordID)
         store.updateDownload(record)

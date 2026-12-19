@@ -10,7 +10,7 @@ import NoxKeepAlive
 extension DownloadManager {
     // MARK: - 文件名
 
-    /// m3u8 合并后是 MP4 容器；其余按上报的格式
+    /// m3u8 默认建议使用 MP4；HLS 完成后会按成品容器修正扩展名。
     static func fileExtension(for format: String) -> String {
         let lowered = format.lowercased()
         if lowered.isEmpty || lowered == "m3u8" { return "mp4" }
