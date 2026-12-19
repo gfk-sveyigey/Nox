@@ -229,7 +229,7 @@ struct ContentView: View {
                         Label(contextActionTitle, systemImage: contextActionImage)
                     }
             }
-            .background(ParseTabAvailability(isEnabled: true) { activateContextAction() })
+            .background(ParseTabAvailability(isEnabled: true, systemImageName: contextActionImage) { activateContextAction() })
         } else {
             TabView(selection: tabSelection) {
                 browser.tabItem { Label(L("浏览"), systemImage: "safari") }.tag(0)
@@ -243,7 +243,7 @@ struct ContentView: View {
                     }
                     .tag(3)
             }
-            .background(ParseTabAvailability(isEnabled: true) { activateContextAction() })
+            .background(ParseTabAvailability(isEnabled: true, systemImageName: contextActionImage) { activateContextAction() })
         }
     }
 
@@ -304,10 +304,12 @@ private struct NativeBrowserTabMinimization: ViewModifier {
 /// Keep the action tab's native disabled appearance and accessibility state in sync.
 private struct ParseTabAvailability: UIViewControllerRepresentable {
     let isEnabled: Bool
+    let systemImageName: String
     let onParse: () -> Void
     func makeUIViewController(context: Context) -> Controller { Controller() }
     func updateUIViewController(_ controller: Controller, context: Context) {
         controller.actionEnabled = isEnabled
+        controller.systemImageName = systemImageName
         controller.onParse = onParse
         controller.updateItem()
         DispatchQueue.main.async { controller.updateItem() }
@@ -317,6 +319,7 @@ private struct ParseTabAvailability: UIViewControllerRepresentable {
     }
     final class Controller: UIViewController, UITabBarControllerDelegate {
         var actionEnabled = false
+        var systemImageName = "waveform"
         var onParse: (() -> Void)?
         private weak var observedTabs: UITabBarController?
         private weak var originalDelegate: UITabBarControllerDelegate?
@@ -376,7 +379,11 @@ private struct ParseTabAvailability: UIViewControllerRepresentable {
                 tabs.delegate = self
             }
             guard items.count == 4 else { return }
-            items[3].isEnabled = actionEnabled
+            let actionItem = items[3]
+            let actionImage = UIImage(systemName: systemImageName)
+            actionItem.image = actionImage
+            actionItem.selectedImage = actionImage
+            actionItem.isEnabled = actionEnabled
             items[3].setTitleTextAttributes([.foregroundColor: UIColor.secondaryLabel], for: .normal)
             items[3].setTitleTextAttributes([.foregroundColor: UIColor.tertiaryLabel], for: .disabled)
         }
