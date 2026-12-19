@@ -221,7 +221,6 @@ struct ContentView: View {
                 }
                 Tab(value: 3, role: .search) { Color.clear } label: {
                         Label(contextActionTitle, systemImage: contextActionImage)
-                            .id("parse-action-\(contextActionImage)")
                     }
             }
             .background(ParseTabAvailability(isEnabled: true) { activateContextAction() })
@@ -235,7 +234,6 @@ struct ContentView: View {
                 Color.clear
                     .tabItem {
                         Label(contextActionTitle, systemImage: contextActionImage)
-                            .id("parse-action-\(contextActionImage)")
                     }
                     .tag(3)
             }
