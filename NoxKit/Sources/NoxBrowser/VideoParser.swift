@@ -36,7 +36,7 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
     /// 页面内点链接保持浏览器习惯（旧页面留到新页面提交），但失败提示两种都会给。
     @Published public private(set) var isUserInitiatedLoad = false
 
-    /// 最近一次由用户发起的地址，供失败后的「重试」使用。
+    /// 最近一次主框架导航的目标地址，供失败后的「重试」使用。
     public private(set) var lastLoadURL: URL?
 
     private var webView: WKWebView
@@ -281,6 +281,18 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
 
     // MARK: - WKNavigationDelegate
 
+    public func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+    ) {
+        if navigationAction.targetFrame?.isMainFrame == true,
+           let targetURL = navigationAction.request.url {
+            lastLoadURL = targetURL
+        }
+        decisionHandler(.allow)
+    }
+
     public func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         // 换页清空上一页的嗅探结果
         SnifferBridge.shared.reset()
@@ -356,7 +368,7 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
         if nsError.domain == "WebKitErrorDomain", nsError.code == 102 { return }
 
         loadErrorMessage = nsError.localizedDescription
-        LogStore.shared.error("load failed \(lastLoadURL?.absoluteString ?? "-"): \(nsError.localizedDescription)")
+        LogStore.shared.error("load failed \(lastLoadURL?.absoluteString ?? webView.url?.absoluteString ?? "-"): \(nsError.localizedDescription)")
     }
 
     /// 注入到每个页面：把 SPA 换页后的新地址上报上来。
