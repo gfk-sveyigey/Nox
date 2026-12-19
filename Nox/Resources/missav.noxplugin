@@ -112,29 +112,45 @@ Nox.register({
 
 
     const pageURL = ctx.url;
-    const cookie = await ctx.cookies(pageURL);
-    const headers = {
-      "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-      "Accept-Language": "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7",
-      "Referer": pageURL,
-      "User-Agent": ctx.userAgent || ""
-    };
-    if (cookie) headers.Cookie = cookie;
+    let streams = [];
 
-    const response = await ctx.http.request({
-      url: pageURL,
-      method: "GET",
-      headers: headers,
-      useCookies: true,
-      responseType: "text",
-      timeoutMs: 20000
-    });
-
-    if (response.status < 200 || response.status >= 300) {
-      throw new Error("播放页请求失败：HTTP " + response.status);
+    // 优先读取已经加载完成的播放页，避免 URLSession 被站点验证拦截。
+    try {
+      const pageHTML = await ctx.page.eval(
+        "document.documentElement ? document.documentElement.outerHTML : \"\""
+      );
+      streams = extractMissAvStreams(String(pageHTML || ""));
+    } catch (error) {
+      await ctx.log("warning", "读取当前页面 HTML 失败：" + String(error));
     }
 
-    const streams = extractStreams(response.body || "");
+    // 页面 DOM 没有包含播放脚本时，再用带 Cookie 的 HTTP 请求读取原始 HTML。
+    if (!streams.length) {
+      const cookie = await ctx.cookies(pageURL);
+      const headers = {
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7",
+        "Referer": pageURL,
+        "User-Agent": ctx.userAgent || ""
+      };
+      if (cookie) headers.Cookie = cookie;
+
+      const response = await ctx.http.request({
+        url: pageURL,
+        method: "GET",
+        headers: headers,
+        useCookies: true,
+        responseType: "text",
+        timeoutMs: 20000
+      });
+
+      if (response.status >= 200 && response.status < 300) {
+        streams = extractMissAvStreams(response.body || "");
+      } else {
+        throw new Error("播放页请求失败：HTTP " + response.status);
+      }
+    }
+
     if (!streams.length) {
       throw new Error("播放页中没有找到 HLS 地址");
     }

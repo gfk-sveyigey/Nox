@@ -98,6 +98,22 @@ final class PluginRuntime: NSObject {
            !parts.contains(reason) {
             parts.append("reason=\(reason)")
         }
+
+        // WKWebView 的 JavaScriptException 通常把真正的 JS 错误放在
+        // WKJavaScriptExceptionMessage / 行列号字段中，而不是 localizedDescription。
+        let javascriptKeys = [
+            "WKJavaScriptExceptionMessage",
+            "WKJavaScriptExceptionLineNumber",
+            "WKJavaScriptExceptionColumnNumber",
+            "WKJavaScriptExceptionSourceURL"
+        ]
+        for key in javascriptKeys {
+            guard let value = ns.userInfo[key] else { continue }
+            let text = String(describing: value)
+            if !text.isEmpty && !parts.contains(where: { $0.contains(text) }) {
+                parts.append("\(key)=\(text)")
+            }
+        }
         return parts.joined(separator: " | ")
     }
 
