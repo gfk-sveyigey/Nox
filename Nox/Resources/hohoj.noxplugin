@@ -1,0 +1,137 @@
+/* ==NoxPlugin==
+{
+  "apiVersion": 1,
+  "id": "com.hohoj",
+  "name": "HoHoJ",
+  "version": "1.1.1",
+  "author": "Nox",
+  "homepage": "https://hohoj.tv/",
+  "description": "提取 HoHoJ 播放器中的视频地址",
+  "icon": "puzzlepiece.extension.fill",
+  "priority": 500,
+  "match": {
+    "schemes": ["https"],
+    "hosts": ["hohoj.tv"],
+    "pathPrefixes": ["/video"],
+    "requiredQueryKeys": ["id"]
+  },
+  "permissions": ["page.eval", "http", "log"],
+  "network": ["hohoj.tv"]
+}
+==NoxPlugin== */
+
+Nox.register({
+  async parse(ctx) {
+    const pageInfo = await ctx.page.eval(`
+      (() => {
+        const player = document.querySelector("iframe.player");
+        const title = document.querySelector(".hh-watch__title");
+        const keywords = document.querySelector('meta[name="keywords"]');
+        return {
+          playerURL: player && player.src ? player.src : "",
+          title: title ? String(title.textContent || "").replace(/\\s+/g, " ").trim() : "",
+          keywordCode: keywords ? String(keywords.content || "").split(",")[0].trim() : "",
+          description: (() => {
+            const meta = document.querySelector('meta[name="description"]');
+            return meta ? String(meta.content || "").trim() : "";
+          })()
+        };
+      })()
+    `);
+
+    const pageTitle = String(pageInfo && pageInfo.title || "").trim();
+    const metadataCode = String(pageInfo && pageInfo.keywordCode || "").trim();
+
+    function normalizeCode(value) {
+      const code = String(value || "")
+        .trim()
+        .replace(/\s+/g, "-")
+        .replace(/-+/g, "-")
+        .toUpperCase();
+      if (code.length < 4 || code.length > 48 || !/\d/.test(code)) return "";
+      return /^[A-Z0-9]+(?:[-_.][A-Z0-9]+)*$/.test(code) ? code : "";
+    }
+
+    function extractCode(value) {
+      let text = String(value || "").trim();
+      // Sites often prefix a title with one or more category tags such as [中字].
+      for (let i = 0; i < 5 && /^\s*\[[^\]]{1,40}\]\s*/.test(text); i++) {
+        text = text.replace(/^\s*\[[^\]]{1,40}\]\s*/, "");
+      }
+      // Match only at the beginning: a code-like token must contain letters and
+      // digits, or be a long numeric catalog number (for FC2-style series).
+      const prefix = text.match(/^([A-Z0-9]+(?:[-_.][A-Z0-9]+)*(?:\s+[A-Z0-9]+(?:[-_.][A-Z0-9]+)*)?)/i);
+      if (!prefix) return "";
+      const candidate = normalizeCode(prefix[1]);
+      if (!candidate) return "";
+      const hasLetters = /[A-Z]/i.test(candidate);
+      const digitCount = (candidate.match(/\d/g) || []).length;
+      const firstToken = prefix[1].split(/\s+/)[0];
+      const firstHasDigits = /\d/.test(firstToken);
+      if (hasLetters && (firstHasDigits || digitCount >= 2)) return candidate;
+      if (!hasLetters && digitCount >= 6) return candidate;
+      return "";
+    }
+
+    const metadataDescription = String(pageInfo && pageInfo.description || "").trim();
+    const code = normalizeCode(metadataCode) ||
+      extractCode(metadataDescription.slice(0, 120)) ||
+      extractCode(pageTitle);
+    const title = code || pageTitle || undefined;
+    const playerURL = String(pageInfo && pageInfo.playerURL || "").trim();
+    if (!playerURL) return { title: title, variants: [] };
+
+    let response;
+    try {
+      response = await ctx.http.request({
+        url: playerURL,
+        method: "GET",
+        headers: {
+          "Accept": "text/html,application/xhtml+xml,*/*",
+          "Referer": ctx.url,
+          "User-Agent": ctx.userAgent || ""
+        },
+        responseType: "text",
+        timeoutMs: 20000
+      });
+    } catch (_) {
+      return { title: title, variants: [] };
+    }
+
+    if (response.status < 200 || response.status >= 300) {
+      return { title: title, variants: [] };
+    }
+
+    const html = String(response.body || "")
+      .replace(/\\u002[fF]/g, "/")
+      .replace(/\\\//g, "/")
+      .replace(/&amp;/gi, "&");
+    const sourceMatch = html.match(/<video\b[^>]*\bsrc\s*=\s*["']([^"']+)["']/i) ||
+      html.match(/\bvideoSrc\s*=\s*["']([^"']+)["']/i);
+    if (!sourceMatch || !sourceMatch[1]) {
+      return { title: title, variants: [] };
+    }
+
+    let mediaURL;
+    try {
+      mediaURL = new URL(sourceMatch[1].trim(), playerURL).href;
+    } catch (_) {
+      return { title: title, variants: [] };
+    }
+
+    if (!/^https?:\/\//i.test(mediaURL) ||
+        !/\.(?:m3u8|mp4|webm)(?:[?#]|$)/i.test(mediaURL)) {
+      return { title: title, variants: [] };
+    }
+
+    await ctx.log("info", "HoHoJ 成功提取播放器地址");
+    return {
+      title: title,
+      variants: [{
+        quality: "HoHoJ",
+        format: /\.m3u8(?:[?#]|$)/i.test(mediaURL) ? "m3u8" : "mp4",
+        url: mediaURL
+      }]
+    };
+  }
+});

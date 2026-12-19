@@ -17,6 +17,7 @@ struct ContentView: View {
     @State private var browserURL: URL?
     @State private var browserAllowsMinimization = false
     @State private var browserHasPage = false
+    @State private var browserUsesGenericSniffer = false
     @State private var browserCanParse = false
     @State private var browserParseStatus = VideoBrowserView.BrowserParseStatus.idle
     @State private var parseRequest = UUID()
@@ -39,7 +40,14 @@ struct ContentView: View {
         .modifier(NativeBrowserTabMinimization(enabled: selectedTab == 0 && browserAllowsMinimization))
         .onPreferenceChange(BrowserParseAvailability.self) { browserCanParse = $0 }
         .onPreferenceChange(BrowserPageAvailability.self) { browserHasPage = $0 }
+        .onPreferenceChange(BrowserUsesGenericSnifferPreference.self) { browserUsesGenericSniffer = $0 }
         .onPreferenceChange(BrowserParseStatusPreference.self) { browserParseStatus = $0 }
+        .onChange(of: selectedTab) { _, newValue in
+            guard newValue == 0 else { return }
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: .noxRefreshBrowserActionTabIcon, object: nil)
+            }
+        }
         .onPreferenceChange(BrowserMinimizationPreference.self) { browserAllowsMinimization = $0 }
         .onReceive(NotificationCenter.default.publisher(for: .noxOpenWebsite)) { note in
             guard let url = note.object as? URL else { return }
@@ -167,6 +175,9 @@ struct ContentView: View {
         case 2:
             return "info.circle"
         default:
+            guard browserHasPage, !browserUsesGenericSniffer else {
+                return "dot.radiowaves.left.and.right"
+            }
             switch browserParseStatus {
             case .idle:
                 return "waveform"
@@ -229,7 +240,7 @@ struct ContentView: View {
                         Label(contextActionTitle, systemImage: contextActionImage)
                     }
             }
-            .background(ParseTabAvailability(isEnabled: true, systemImageName: contextActionImage) { activateContextAction() })
+            .background(ParseTabAvailability(isEnabled: true, isBrowserActive: selectedTab == 0, systemImageName: contextActionImage) { activateContextAction() })
         } else {
             TabView(selection: tabSelection) {
                 browser.tabItem { Label(L("浏览"), systemImage: "safari") }.tag(0)
@@ -243,7 +254,7 @@ struct ContentView: View {
                     }
                     .tag(3)
             }
-            .background(ParseTabAvailability(isEnabled: true, systemImageName: contextActionImage) { activateContextAction() })
+            .background(ParseTabAvailability(isEnabled: true, isBrowserActive: selectedTab == 0, systemImageName: contextActionImage) { activateContextAction() })
         }
     }
 
@@ -302,13 +313,19 @@ private struct NativeBrowserTabMinimization: ViewModifier {
 }
 
 /// Keep the action tab's native disabled appearance and accessibility state in sync.
+private extension Notification.Name {
+    static let noxRefreshBrowserActionTabIcon = Notification.Name("noxRefreshBrowserActionTabIcon")
+}
+
 private struct ParseTabAvailability: UIViewControllerRepresentable {
     let isEnabled: Bool
+    let isBrowserActive: Bool
     let systemImageName: String
     let onParse: () -> Void
     func makeUIViewController(context: Context) -> Controller { Controller() }
     func updateUIViewController(_ controller: Controller, context: Context) {
         controller.actionEnabled = isEnabled
+        controller.isBrowserActive = isBrowserActive
         controller.systemImageName = systemImageName
         controller.onParse = onParse
         controller.updateItem()
@@ -319,6 +336,7 @@ private struct ParseTabAvailability: UIViewControllerRepresentable {
     }
     final class Controller: UIViewController, UITabBarControllerDelegate {
         var actionEnabled = false
+        var isBrowserActive = false
         var systemImageName = "waveform"
         var onParse: (() -> Void)?
         private weak var observedTabs: UITabBarController?
@@ -354,6 +372,13 @@ private struct ParseTabAvailability: UIViewControllerRepresentable {
             if originalDelegate?.responds(to: selector) == true { return originalDelegate }
             return super.forwardingTarget(for: selector)
         }
+        override func viewDidLoad() {
+            super.viewDidLoad()
+            NotificationCenter.default.addObserver(self, selector: #selector(refreshBrowserIcon), name: .noxRefreshBrowserActionTabIcon, object: nil)
+        }
+        @objc private func refreshBrowserIcon() {
+            updateItem()
+        }
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
             updateItem()
@@ -363,6 +388,7 @@ private struct ParseTabAvailability: UIViewControllerRepresentable {
             updateItem()
         }
         func updateItem() {
+            guard isBrowserActive else { return }
             func findTabs(_ controller: UIViewController) -> UITabBarController? {
                 if let tabs = controller as? UITabBarController { return tabs }
                 for child in controller.children {

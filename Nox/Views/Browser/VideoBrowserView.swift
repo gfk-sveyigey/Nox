@@ -141,6 +141,7 @@ struct VideoBrowserView: View {
             .preference(key: BrowserMinimizationPreference.self, value: !showingHome)
             .preference(key: BrowserParseAvailability.self, value: canOpenParsePanel)
             .preference(key: BrowserPageAvailability.self, value: !showingHome)
+            .preference(key: BrowserUsesGenericSnifferPreference.self, value: isUsingGenericSniffer)
             .preference(key: BrowserParseStatusPreference.self, value: parseEntryStatus)
             .onChange(of: parseRequest) { _, _ in openParsePanel() }
             .sheet(isPresented: $showSniffer) {
