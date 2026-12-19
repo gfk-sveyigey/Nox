@@ -35,6 +35,22 @@ final class ScriptSiteParser: VideoSiteParser {
     var pluginDescription: String? { package.manifest.description }
     var websiteHosts: [String] { package.manifest.match.hosts }
 
+    var pluginDetails: PluginDetails? {
+        let manifest = package.manifest
+        let configuredSchemes = manifest.match.schemes ?? []
+        return PluginDetails(
+            apiVersion: manifest.apiVersion,
+            minAppVersion: manifest.minAppVersion,
+            homepage: manifest.homepage,
+            schemes: configuredSchemes.isEmpty ? ["https"] : configuredSchemes,
+            pathPrefixes: manifest.match.pathPrefixes ?? [],
+            pathRegex: manifest.match.pathRegex ?? [],
+            requiredQueryKeys: manifest.match.requiredQueryKeys ?? [],
+            permissions: manifest.permissions,
+            network: manifest.network ?? []
+        )
+    }
+
     func canHandle(_ url: URL) -> Bool {
         package.manifest.canHandle(url)
     }

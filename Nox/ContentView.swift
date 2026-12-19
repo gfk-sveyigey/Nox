@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import NoxCore
+import NoxParsing
 import NoxDownload
 import NoxState
 
@@ -171,8 +172,12 @@ struct ContentView: View {
         case 2:
             return "info.circle"
         default:
-            guard browserHasPage, !browserUsesGenericSniffer else {
-                return "dot.radiowaves.left.and.right"
+            guard browserHasPage else {
+                return "waveform.slash"
+            }
+            if browserUsesGenericSniffer {
+                return appState.isSiteEnabled(SnifferSite.identifier)
+                    ? "dot.radiowaves.left.and.right" : "waveform.slash"
             }
             switch browserParseStatus {
             case .idle:
@@ -194,7 +199,15 @@ struct ContentView: View {
         case 2:
             aboutRequest = UUID()
         default:
-            guard browserHasPage, browserAllowsMinimization else {
+            guard browserHasPage else {
+                actionNotice = L("尚未打开页面")
+                return
+            }
+            if browserUsesGenericSniffer, !appState.isSiteEnabled(SnifferSite.identifier) {
+                actionNotice = L("无可用解析规则")
+                return
+            }
+            guard browserAllowsMinimization else {
                 actionNotice = L("当前页面暂无可解析的内容。")
                 return
             }

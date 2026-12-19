@@ -57,6 +57,7 @@ extension VideoBrowserView {
                     if showsLoadingIndicator, !addressFocused {
                         ProgressView()
                             .controlSize(.small)
+                            .frame(width: 44, height: barControlHeight)
                             .accessibilityLabel(L("正在加载…"))
                     } else if !address.isEmpty {
                         Button {
@@ -64,12 +65,15 @@ extension VideoBrowserView {
                         } label: {
                             Image(systemName: "xmark.circle.fill")
                                 .foregroundStyle(.secondary)
+                                .frame(width: 44, height: barControlHeight)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(L("清空地址栏"))
                     }
                 }
-                .padding(.horizontal, 12)
+                .padding(.leading, 12)
+                .padding(.trailing, address.isEmpty && !showsLoadingIndicator ? 12 : 0)
             }
             .frame(height: barControlHeight)
             .browserGlassBar(cornerRadius: nil)

@@ -3,6 +3,19 @@ import WebKit
 import NoxCore
 
 
+/// 单文件插件的声明信息，供详情页面展示。
+public struct PluginDetails {
+    public let apiVersion: Int
+    public let minAppVersion: String?
+    public let homepage: String?
+    public let schemes: [String]
+    public let pathPrefixes: [String]
+    public let pathRegex: [String]
+    public let requiredQueryKeys: [String]
+    public let permissions: [String]
+    public let network: [String]
+}
+
 /// 单个视频站点的解析规则。
 ///
 /// 新增站点优先写 `.noxplugin`，由注册表自动发现；只有确实需要原生能力时
@@ -24,6 +37,7 @@ public protocol VideoSiteParser: AnyObject {
     var pluginVersion: String? { get }
     var pluginAuthor: String? { get }
     var pluginDescription: String? { get }
+    var pluginDetails: PluginDetails? { get }
     /// 网站主页域名，用于解析规则菜单。
     var websiteHosts: [String] { get }
 
@@ -63,6 +77,8 @@ extension VideoSiteParser {
 
     /// 插件说明；内置原生解析器为 nil。
     public var pluginDescription: String? { nil }
+
+    public var pluginDetails: PluginDetails? { nil }
 
     public var websiteHosts: [String] { [] }
 }

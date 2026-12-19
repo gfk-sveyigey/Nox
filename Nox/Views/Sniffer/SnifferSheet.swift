@@ -84,7 +84,16 @@ struct SnifferSheet: View {
             .navigationTitle(L("已嗅探"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                    }
+                    .accessibilityLabel(L("关闭"))
+                }
+
+                ToolbarItem(placement: .primaryAction) {
                     Button {
                         Task {
                             isRescanning = true
@@ -92,17 +101,10 @@ struct SnifferSheet: View {
                             isRescanning = false
                         }
                     } label: {
-                        if isRescanning {
-                            ProgressView()
-                        } else {
-                            Label(L("重新扫描"), systemImage: "arrow.clockwise")
-                        }
+                        Image(systemName: "arrow.clockwise")
                     }
                     .disabled(isRescanning)
-                }
-
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(L("完成")) { dismiss() }
+                    .accessibilityLabel(L("重新扫描"))
                 }
             }
         }

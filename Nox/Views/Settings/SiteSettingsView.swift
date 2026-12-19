@@ -20,6 +20,7 @@ struct SiteSettingsView: View {
     @State private var pendingDeleteName = ""
     @State private var pendingDeleteIsBundled = false
     @State private var showDeleteConfirmation = false
+    @State private var selectedPlugin: SiteRow?
     /// 连续点击标题十次可以恢复默认隐藏的包内插件。
     @State private var titleTapCount = 0
     @State private var lastTitleTap = Date.distantPast
@@ -78,10 +79,9 @@ struct SiteSettingsView: View {
         } message: {
             Text(actionError ?? "")
         }
-        .confirmationDialog(
+        .alert(
             String(format: L("删除 %@？"), pendingDeleteName),
-            isPresented: $showDeleteConfirmation,
-            titleVisibility: .visible
+            isPresented: $showDeleteConfirmation
         ) {
             Button(L("删除插件"), role: .destructive) {
                 deletePendingPlugin()
@@ -93,6 +93,11 @@ struct SiteSettingsView: View {
                     ? L("这是随 App 分发的内置插件；确认后只会从本机解析规则中移除，之后不会再出现。")
                     : L("只删除本机上的插件文件；如果包内有同 id 插件，也不会再恢复。")
             )
+        }
+        .sheet(item: $selectedPlugin) { row in
+            pluginDetailsSheet(for: row)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
         }
         .alert(L("恢复内置插件"), isPresented: $showRestoreBundledAlert) {
             Button(L("恢复")) {
@@ -237,9 +242,80 @@ struct SiteSettingsView: View {
         }
 
         Button {
+            selectedPlugin = row
+        } label: {
+            Label(L("查看插件详情"), systemImage: "info.circle")
+        }
+
+        Button {
             UIPasteboard.general.string = row.id
         } label: {
             Label(L("复制插件 ID"), systemImage: "doc.on.doc")
+        }
+    }
+
+    private func pluginDetailsSheet(for row: SiteRow) -> some View {
+        NavigationStack {
+            Form {
+                Section(L("基本信息")) {
+                    detailField(L("名称"), value: row.title)
+                    detailField(L("插件 ID"), value: row.id)
+                    detailField(L("来源"), value: row.isPlugin
+                        ? (row.isBundled ? L("内置插件") : L("导入插件"))
+                        : L("内置解析器"))
+                    detailField(L("状态"), value: appState.isSiteEnabled(row.id) ? L("已启用") : L("已停用"))
+                    detailField(L("版本"), value: row.version)
+                    detailField(L("作者"), value: row.author)
+                    detailField(L("说明"), value: row.description)
+                    detailField(L("优先级"), value: String(row.priority))
+                    if let details = row.details {
+                        detailField(L("API 版本"), value: String(details.apiVersion))
+                        detailField(L("最低 App 版本"), value: details.minAppVersion)
+                        detailField(L("主页"), value: details.homepage)
+                    }
+                }
+                Section(L("匹配规则")) {
+                    detailField(L("域名"), value: row.websiteHosts.joined(separator: "\n"))
+                    if let details = row.details {
+                        detailField(L("协议"), value: details.schemes.joined(separator: "\n"))
+                        detailField(L("路径前缀"), value: details.pathPrefixes.joined(separator: "\n"))
+                        detailField(L("路径正则"), value: details.pathRegex.joined(separator: "\n"))
+                        detailField(L("必需查询参数"), value: details.requiredQueryKeys.joined(separator: "\n"))
+                    }
+                }
+                if let details = row.details {
+                    Section(L("权限")) {
+                        detailField(L("能力权限"), value: details.permissions.isEmpty ? L("无") : details.permissions.joined(separator: "\n"))
+                        detailField(L("网络允许列表"), value: details.network.isEmpty ? L("无") : details.network.joined(separator: "\n"))
+                    }
+                }
+            }
+            .navigationTitle(L("插件详情"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button {
+                        selectedPlugin = nil
+                    } label: {
+                        Image(systemName: "xmark")
+                    }
+                    .accessibilityLabel(L("关闭"))
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func detailField(_ title: String, value: String?) -> some View {
+        if let value, !value.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(title)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text(value)
+                    .textSelection(.enabled)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -290,7 +366,12 @@ struct SiteSettingsView: View {
                 isPlugin: parser.isImportedPlugin || parser.isBundledPlugin,
                 isBundled: parser.isBundledPlugin,
                 isFixed: fixed,
-                websiteHosts: fixed ? [] : parser.websiteHosts
+                websiteHosts: fixed ? [] : parser.websiteHosts,
+                version: parser.pluginVersion,
+                author: parser.pluginAuthor,
+                description: parser.pluginDescription,
+                priority: parser.priority,
+                details: parser.pluginDetails
             )
         }
     }
@@ -335,6 +416,11 @@ struct SiteSettingsView: View {
         let isBundled: Bool
         let isFixed: Bool
         let websiteHosts: [String]
+        let version: String?
+        let author: String?
+        let description: String?
+        let priority: Int
+        let details: PluginDetails?
 
         var iconColor: Color {
             if isFixed { return .teal }
