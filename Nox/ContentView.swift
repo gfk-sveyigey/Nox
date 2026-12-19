@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import NoxCore
 import NoxParsing
 import NoxDownload
@@ -16,7 +17,6 @@ struct ContentView: View {
     @State private var selectedTab = 0
     @State private var browserURL: URL?
     @State private var browserAllowsMinimization = false
-    @State private var browserTabBarMinimized = false
     @State private var browserHasPage = false
     @State private var browserUsesGenericSniffer = false
     @State private var browserCanParse = false
@@ -38,10 +38,10 @@ struct ContentView: View {
 
     var body: some View {
         mainTabs
+        .modifier(NativeBrowserTabMinimization(enabled: selectedTab == 0 && browserAllowsMinimization))
         .onPreferenceChange(BrowserParseAvailability.self) { browserCanParse = $0 }
         .onPreferenceChange(BrowserPageAvailability.self) { browserHasPage = $0 }
         .onPreferenceChange(BrowserMinimizationPreference.self) { browserAllowsMinimization = $0 }
-        .onPreferenceChange(BrowserTabBarMinimizedPreference.self) { browserTabBarMinimized = $0 }
         .onReceive(NotificationCenter.default.publisher(for: .noxOpenWebsite)) { note in
             guard let url = note.object as? URL else { return }
             selectedTab = 0
@@ -157,6 +157,10 @@ struct ContentView: View {
         selectedTab = value
     }
 
+    private var contextActionTab: ContextActionTab {
+        ContextActionTab(title: contextActionTitle, image: contextActionImage)
+    }
+
     private var contextActionTitle: String {
         selectedTab == 1 ? L("任务总览") : selectedTab == 2 ? L("关于") : L("解析")
     }
@@ -215,6 +219,16 @@ struct ContentView: View {
         }
     }
 
+    private var tabSelection: Binding<Int> {
+        Binding(get: { selectedTab }, set: { value in
+            if value == 3 {
+                activateContextAction()
+            } else {
+                selectTab(value)
+            }
+        })
+    }
+
     private var browser: some View {
         VideoBrowserView(appState: appState, downloads: downloadManager,
                          requestedURL: $browserURL, parseRequest: parseRequest,
@@ -222,95 +236,48 @@ struct ContentView: View {
                          browserParseStatus: $browserParseStatus)
     }
 
-    private var mainTabs: some View {
-        TabView(selection: $selectedTab) {
-            browser
-                .tabItem { Label(L("浏览"), systemImage: "safari") }
-                .tag(0)
-            DownloadsView(appState: appState, manager: downloadManager, menuRequest: taskMenuRequest)
-                .tabItem { Label(L("任务"), systemImage: "arrow.down.circle") }
-                .tag(1)
-            SettingsView(manager: downloadManager, aboutRequest: aboutRequest)
-                .tabItem { Label(L("设置"), systemImage: "gearshape") }
-                .tag(2)
-        }
-        .toolbar(.hidden, for: .tabBar)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if selectedTab == 0 && browserTabBarMinimized {
-                Color.clear.frame(height: 0)
-            } else {
-                contextTabBar
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-        }
-        .animation(.easeInOut(duration: 0.22), value: selectedTab == 0 && browserTabBarMinimized)
-    }
-
-    private var contextTabBar: some View {
-        HStack(spacing: 0) {
-            navigationTab(title: L("浏览"), image: "safari", selection: 0)
-            navigationTab(title: L("任务"), image: "arrow.down.circle", selection: 1)
-            navigationTab(title: L("设置"), image: "gearshape", selection: 2)
-            Button(action: activateContextAction) {
-                VStack(spacing: 3) {
-                    contextActionSymbol
-                        .frame(width: 25, height: 25)
-                    Text(contextActionTitle)
-                        .font(.system(size: 10))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                }
-                .foregroundStyle(Color.secondary)
-                .frame(maxWidth: .infinity)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(contextActionTitle)
-        }
-        .padding(.horizontal, 4)
-        .padding(.top, 7)
-        .padding(.bottom, 7)
-        .background(.bar)
-        .overlay(alignment: .top) {
-            Rectangle()
-                .fill(Color.primary.opacity(0.08))
-                .frame(height: 0.5)
-                .accessibilityHidden(true)
-        }
-    }
-
-    private func navigationTab(title: String, image: String, selection: Int) -> some View {
-        Button {
-            selectedTab = selection
-        } label: {
-            VStack(spacing: 3) {
-                Image(systemName: image)
-                    .font(.system(size: 21))
-                    .frame(width: 25, height: 25)
-                Text(title)
-                    .font(.system(size: 10))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-            }
-            .foregroundStyle(selectedTab == selection ? Color.accentColor : Color.secondary)
-            .frame(maxWidth: .infinity)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selectedTab == selection ? .isSelected : [])
-    }
-
     @ViewBuilder
-    private var contextActionSymbol: some View {
+    private var mainTabs: some View {
         if #available(iOS 26.0, *) {
-            ContextActionSymbol(
-                name: contextActionImage,
-                isBrowserSelected: selectedTab == 0,
-                isBreathing: selectedTab == 0 && browserParseStatus == .parsing
-            )
+            TabView(selection: tabSelection) {
+                Tab(L("浏览"), systemImage: "safari", value: 0) { browser }
+                Tab(L("任务"), systemImage: "arrow.down.circle", value: 1) {
+                    DownloadsView(appState: appState, manager: downloadManager, menuRequest: taskMenuRequest)
+                }
+                Tab(L("设置"), systemImage: "gearshape", value: 2) {
+                    SettingsView(manager: downloadManager, aboutRequest: aboutRequest)
+                }
+                ForEach([contextActionTab], id: \.title) { actionTab in
+                    Tab(value: 3, role: .search) { Color.clear } label: {
+                        Label {
+                            Text(actionTab.title)
+                        } icon: {
+                            ContextActionSymbol(
+                                name: actionTab.image,
+                                isBrowserSelected: selectedTab == 0,
+                                isBreathing: selectedTab == 0 && browserParseStatus == .parsing
+                            )
+                        }
+                    }
+                }
+            }
+            .background(ParseTabAvailability(isEnabled: true) { activateContextAction() })
         } else {
-            Image(systemName: contextActionImage)
-                .font(.system(size: 21))
+            TabView(selection: tabSelection) {
+                browser.tabItem { Label(L("浏览"), systemImage: "safari") }.tag(0)
+                DownloadsView(appState: appState, manager: downloadManager, menuRequest: taskMenuRequest)
+                    .tabItem { Label(L("任务"), systemImage: "arrow.down.circle") }.tag(1)
+                SettingsView(manager: downloadManager, aboutRequest: aboutRequest)
+                    .tabItem { Label(L("设置"), systemImage: "gearshape") }.tag(2)
+                ForEach([contextActionTab]) { actionTab in
+                    Color.clear
+                        .tabItem {
+                            Label(actionTab.title, systemImage: actionTab.image)
+                        }
+                        .tag(3)
+                }
+            }
+            .background(ParseTabAvailability(isEnabled: true) { activateContextAction() })
         }
     }
 
@@ -356,7 +323,26 @@ struct ContentView: View {
 
 }
 
-/// Render the action symbol as a live SwiftUI view in the custom tab bar.
+private struct NativeBrowserTabMinimization: ViewModifier {
+    let enabled: Bool
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.tabBarMinimizeBehavior(enabled ? .onScrollDown : .never)
+        } else {
+            content
+        }
+    }
+}
+
+private struct ContextActionTab: Identifiable {
+    let title: String
+    let image: String
+
+    var id: String { "\(title)|\(image)" }
+}
+
+/// Animate state changes inside the icon while preserving the native tab item.
 @available(iOS 26.0, *)
 private struct ContextActionSymbol: View {
     let name: String
@@ -394,5 +380,87 @@ private struct ContextActionSymbol: View {
                     }
                 }
             }
+    }
+}
+
+/// Keep action-tab interception and availability in UIKit while SwiftUI owns its label.
+private struct ParseTabAvailability: UIViewControllerRepresentable {
+    let isEnabled: Bool
+    let onParse: () -> Void
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+    func updateUIViewController(_ controller: Controller, context: Context) {
+        controller.actionEnabled = isEnabled
+        controller.onParse = onParse
+        controller.updateItem()
+        DispatchQueue.main.async { controller.updateItem() }
+    }
+    static func dismantleUIViewController(_ controller: Controller, coordinator: ()) {
+        controller.restoreDelegate()
+    }
+    final class Controller: UIViewController, UITabBarControllerDelegate {
+        var actionEnabled = false
+        var onParse: (() -> Void)?
+        private weak var observedTabs: UITabBarController?
+        private weak var originalDelegate: UITabBarControllerDelegate?
+        func restoreDelegate() {
+            if observedTabs?.delegate === self {
+                observedTabs?.delegate = originalDelegate
+            }
+        }
+
+        // A parse tap is an action, never a tab selection. Reject it before
+        // UIKit changes the selected controller or expands the minimized bar.
+        func shouldSelectTab(_ tabBarController: UITabBarController,
+                             viewController: UIViewController) -> Bool {
+            if let controllers = tabBarController.viewControllers,
+               controllers.count == 4, controllers[3] === viewController {
+                if actionEnabled { onParse?() }
+                return false
+            }
+            return originalDelegate?.tabBarController?(tabBarController, shouldSelect: viewController) ?? true
+        }
+
+        func tabBarController(_ tabBarController: UITabBarController,
+                              shouldSelect viewController: UIViewController) -> Bool {
+            shouldSelectTab(tabBarController, viewController: viewController)
+        }
+
+        override func responds(to selector: Selector!) -> Bool {
+            super.responds(to: selector) || originalDelegate?.responds(to: selector) == true
+        }
+
+        override func forwardingTarget(for selector: Selector!) -> Any? {
+            if originalDelegate?.responds(to: selector) == true { return originalDelegate }
+            return super.forwardingTarget(for: selector)
+        }
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            updateItem()
+        }
+        override func viewDidLayoutSubviews() {
+            super.viewDidLayoutSubviews()
+            updateItem()
+        }
+        func updateItem() {
+            func findTabs(_ controller: UIViewController) -> UITabBarController? {
+                if let tabs = controller as? UITabBarController { return tabs }
+                for child in controller.children {
+                    if let tabs = findTabs(child) { return tabs }
+                }
+                return nil
+            }
+            var root: UIViewController = self
+            while let parent = root.parent { root = parent }
+            guard let tabs = findTabs(root), let items = tabs.tabBar.items else { return }
+            if tabs.delegate !== self {
+                originalDelegate = tabs.delegate
+                observedTabs = tabs
+                tabs.delegate = self
+            }
+            guard items.count == 4 else { return }
+            items[3].isEnabled = actionEnabled
+            items[3].setTitleTextAttributes([.foregroundColor: UIColor.secondaryLabel], for: .normal)
+            items[3].setTitleTextAttributes([.foregroundColor: UIColor.tertiaryLabel], for: .disabled)
+        }
     }
 }

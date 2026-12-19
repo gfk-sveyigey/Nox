@@ -96,9 +96,3 @@ struct BrowserPageAvailability: PreferenceKey {
     static var defaultValue = false
     static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
 }
-
-/// Drives the custom tab bar's scroll-to-minimize behavior.
-struct BrowserTabBarMinimizedPreference: PreferenceKey {
-    static var defaultValue = false
-    static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
-}
