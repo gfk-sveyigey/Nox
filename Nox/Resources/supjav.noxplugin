@@ -99,8 +99,19 @@ Nox.register({
       throw error;
     }
 
-    const streams = extractStreams(html);
+    await ctx.log("info", "页面 HTML 已读取，长度=" + String(String(html || "").length));
+
+    let streams;
+    try {
+      streams = extractStreams(html);
+      await ctx.log("info", "媒体地址提取完成，数量=" + String(streams.length));
+    } catch (error) {
+      await ctx.log("error", "媒体地址提取异常：" + String(error && (error.stack || error.message) || error));
+      throw error;
+    }
+
     if (!streams.length) {
+      await ctx.log("warning", "当前页面没有匹配到媒体地址");
       throw new Error("当前页面中没有找到视频地址，请等待播放器加载后重试");
     }
 
