@@ -91,6 +91,11 @@ struct BrowserParseAvailability: PreferenceKey {
     static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
 }
 
+struct BrowserPageAvailability: PreferenceKey {
+    static var defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
+}
+
 struct BrowserParseStatusPreference: PreferenceKey {
     static var defaultValue = VideoBrowserView.BrowserParseStatus.idle
     static func reduce(value: inout VideoBrowserView.BrowserParseStatus,

@@ -16,6 +16,7 @@ struct ContentView: View {
     @State private var selectedTab = 0
     @State private var browserURL: URL?
     @State private var browserAllowsMinimization = false
+    @State private var browserHasPage = false
     @State private var browserCanParse = false
     @State private var browserParseStatus = VideoBrowserView.BrowserParseStatus.idle
     @State private var parseRequest = UUID()
@@ -37,6 +38,7 @@ struct ContentView: View {
         mainTabs
         .modifier(NativeBrowserTabMinimization(enabled: selectedTab == 0 && browserAllowsMinimization))
         .onPreferenceChange(BrowserParseAvailability.self) { browserCanParse = $0 }
+        .onPreferenceChange(BrowserPageAvailability.self) { browserHasPage = $0 }
         .onPreferenceChange(BrowserParseStatusPreference.self) { browserParseStatus = $0 }
         .onPreferenceChange(BrowserMinimizationPreference.self) { browserAllowsMinimization = $0 }
         .onReceive(NotificationCenter.default.publisher(for: .noxOpenWebsite)) { note in
@@ -190,7 +192,7 @@ struct ContentView: View {
             aboutRequest = UUID()
         default:
             // 当前页面没有通用嗅探或具名解析能力时，解析入口保持静默。
-            guard browserAllowsMinimization, browserCanParse else { return }
+            guard browserHasPage, browserAllowsMinimization, browserCanParse else { return }
             parseRequest = UUID()
         }
     }
