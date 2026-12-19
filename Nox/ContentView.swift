@@ -221,6 +221,7 @@ struct ContentView: View {
                 }
                 Tab(value: 3, role: .search) { Color.clear } label: {
                         Label(contextActionTitle, systemImage: contextActionImage)
+                            .id("parse-action-\(contextActionImage)")
                     }
             }
             .background(ParseTabAvailability(isEnabled: true) { activateContextAction() })
@@ -232,7 +233,10 @@ struct ContentView: View {
                 SettingsView(manager: downloadManager, aboutRequest: aboutRequest)
                     .tabItem { Label(L("设置"), systemImage: "gearshape") }.tag(2)
                 Color.clear
-                    .tabItem { Label(contextActionTitle, systemImage: contextActionImage) }
+                    .tabItem {
+                        Label(contextActionTitle, systemImage: contextActionImage)
+                            .id("parse-action-\(contextActionImage)")
+                    }
                     .tag(3)
             }
             .background(ParseTabAvailability(isEnabled: true) { activateContextAction() })
@@ -323,7 +327,7 @@ private struct ParseTabAvailability: UIViewControllerRepresentable {
         func tabBarController(_ tabBarController: UITabBarController,
                               shouldSelect viewController: UIViewController) -> Bool {
             if let controllers = tabBarController.viewControllers,
-               controllers.count == 4, controllers[3] === viewController {
+               controllers.count >= 4, controllers.last === viewController {
                 if actionEnabled { onParse?() }
                 return false
             }
