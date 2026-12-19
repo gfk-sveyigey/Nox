@@ -181,7 +181,7 @@ struct ContentView: View {
     }
 
     private var contextActionEnabled: Bool {
-        true
+        browserHasPage && browserAllowsMinimization && browserCanParse
     }
 
     private func activateContextAction() {
@@ -227,7 +227,7 @@ struct ContentView: View {
                         Label(contextActionTitle, systemImage: contextActionImage)
                     }
             }
-            .background(ParseTabAvailability(isEnabled: true) { activateContextAction() })
+            .background(ParseTabAvailability(isEnabled: contextActionEnabled) { activateContextAction() })
         } else {
             TabView(selection: tabSelection) {
                 browser.tabItem { Label(L("浏览"), systemImage: "safari") }.tag(0)
@@ -239,7 +239,7 @@ struct ContentView: View {
                     .tabItem { Label(contextActionTitle, systemImage: contextActionImage) }
                     .tag(3)
             }
-            .background(ParseTabAvailability(isEnabled: true) { activateContextAction() })
+            .background(ParseTabAvailability(isEnabled: contextActionEnabled) { activateContextAction() })
         }
     }
 
