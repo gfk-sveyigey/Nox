@@ -1,0 +1,39 @@
+/* ==NoxPlugin==
+{
+  "apiVersion": 1,
+  "id": "com.supjav",
+  "name": "SupJAV",
+  "version": "1.0.0",
+  "description": "播放页解析 · 自动提取媒体地址",
+  "icon": "play.rectangle",
+  "match": {
+    "schemes": [
+      "https"
+    ],
+    "hosts": [
+      "supjav.blog",
+      "supjav.com"
+    ]
+  },
+  "permissions": [
+    "page.eval"
+  ]
+}
+==NoxPlugin== */
+
+Nox.register({
+  async parse(ctx) {
+    const page = await ctx.page.eval(`(() => ({title: document.title || document.querySelector('meta[property="og:title"]')?.content || "", sources: Array.from(document.querySelectorAll("video, video source, source")).map(v => ({url: v.currentSrc || v.src || v.getAttribute("src") || "", type: v.getAttribute("type") || ""}))}))()`);
+    const variants = [], seen = new Set();
+    for (const item of page?.sources || []) {
+      let u; try { u = new URL(item.url, ctx.url); } catch { continue; }
+      if (!/^https?:$/.test(u.protocol) || seen.has(u.href)) continue;
+      const type = item.type.toLowerCase();
+      if (!/(video|mpegurl|m3u8)/.test(type) && !/\.(mp4|m3u8|mov|webm|ts)(?:[?#]|$)/i.test(u.pathname)) continue;
+      seen.add(u.href); variants.push({quality: "auto", format: /m3u8/i.test(u.pathname + type) ? "m3u8" : "mp4", url: u.href});
+      if (variants.length >= 16) break;
+    }
+    if (!variants.length) throw new Error("页面没有找到可用的媒体地址");
+    return {title: page.title || undefined, variants};
+  }
+});
