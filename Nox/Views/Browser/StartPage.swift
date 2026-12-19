@@ -59,6 +59,7 @@ extension VideoBrowserView {
                 }
                 .listStyle(.insetGrouped)
                 .scrollContentBackground(.hidden)
+                .safeAreaPadding(.top, addressToolbarHeight)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

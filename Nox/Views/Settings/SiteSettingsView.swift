@@ -203,6 +203,20 @@ struct SiteSettingsView: View {
 
     @ViewBuilder
     private func contextMenu(for row: SiteRow) -> some View {
+        if !row.isFixed, !row.websiteHosts.isEmpty {
+            ForEach(row.websiteHosts, id: \.self) { host in
+                Button {
+                    NotificationCenter.default.post(
+                        name: .noxOpenWebsite,
+                        object: URL(string: "https://\(host)")
+                    )
+                } label: {
+                    Label(host, systemImage: "safari")
+                }
+            }
+            Divider()
+        }
+
         if row.isPlugin {
             Button {
                 exportPlugin(row)
@@ -275,7 +289,8 @@ struct SiteSettingsView: View {
                 systemImage: info.systemImage,
                 isPlugin: parser.isImportedPlugin || parser.isBundledPlugin,
                 isBundled: parser.isBundledPlugin,
-                isFixed: fixed
+                isFixed: fixed,
+                websiteHosts: fixed ? [] : parser.websiteHosts
             )
         }
     }
@@ -319,6 +334,7 @@ struct SiteSettingsView: View {
         let isPlugin: Bool
         let isBundled: Bool
         let isFixed: Bool
+        let websiteHosts: [String]
 
         var iconColor: Color {
             if isFixed { return .teal }

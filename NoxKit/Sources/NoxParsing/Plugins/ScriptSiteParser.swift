@@ -33,6 +33,7 @@ final class ScriptSiteParser: VideoSiteParser {
     var pluginVersion: String? { package.manifest.version }
     var pluginAuthor: String? { package.manifest.author }
     var pluginDescription: String? { package.manifest.description }
+    var websiteHosts: [String] { package.manifest.match.hosts }
 
     func canHandle(_ url: URL) -> Bool {
         package.manifest.canHandle(url)

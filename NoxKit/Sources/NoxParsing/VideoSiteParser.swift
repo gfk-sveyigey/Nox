@@ -24,6 +24,8 @@ public protocol VideoSiteParser: AnyObject {
     var pluginVersion: String? { get }
     var pluginAuthor: String? { get }
     var pluginDescription: String? { get }
+    /// 网站主页域名，用于解析规则菜单。
+    var websiteHosts: [String] { get }
 
     /// 站点展示名，用于设置页与调试提示
     var displayName: String { get }
@@ -61,6 +63,8 @@ extension VideoSiteParser {
 
     /// 插件说明；内置原生解析器为 nil。
     public var pluginDescription: String? { nil }
+
+    public var websiteHosts: [String] { [] }
 }
 
 extension WebPageContext {

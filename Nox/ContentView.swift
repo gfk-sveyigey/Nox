@@ -37,6 +37,11 @@ struct ContentView: View {
         .modifier(NativeBrowserTabMinimization(enabled: selectedTab == 0 && browserAllowsMinimization))
         .onPreferenceChange(BrowserParseAvailability.self) { browserCanParse = $0 }
         .onPreferenceChange(BrowserMinimizationPreference.self) { browserAllowsMinimization = $0 }
+        .onReceive(NotificationCenter.default.publisher(for: .noxOpenWebsite)) { note in
+            guard let url = note.object as? URL else { return }
+            selectedTab = 0
+            browserURL = url
+        }
         .alert(L("提示"), isPresented: Binding(get: { actionNotice != nil }, set: { if !$0 { actionNotice = nil } })) {
             Button(L("确定"), role: .cancel) { actionNotice = nil }
         } message: { Text(actionNotice ?? "") }
