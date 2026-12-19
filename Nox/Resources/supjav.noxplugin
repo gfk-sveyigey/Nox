@@ -3,70 +3,117 @@
   "apiVersion": 1,
   "id": "com.supjav",
   "name": "SupJAV",
-  "version": "1.0.0",
-  "description": "播放页解析 · 自动提取媒体地址",
+  "version": "1.2.0",
+  "description": "读取当前播放页并提取视频地址",
   "icon": "play.rectangle",
   "match": {
-    "schemes": [
-      "https"
-    ],
-    "hosts": [
-      "supjav.blog",
-      "supjav.com"
-    ]
+    "schemes": ["https"],
+    "hosts": ["supjav.blog", "supjav.com"]
   },
-  "permissions": [
-    "page.eval"
-  ]
+  "permissions": ["page.eval", "page.title", "crypto", "log"]
 }
 ==NoxPlugin== */
 
 Nox.register({
   async parse(ctx) {
-    const raw = await ctx.page.eval(`(() => {
-      try {
-      var titleNode = document.querySelector('meta[property="og:title"]');
-      var title = (titleNode && titleNode.getAttribute("content")) || document.title || "";
-      var urls = [];
-      function add(value, type) { if (typeof value === "string" && value) urls.push({url: value, type: type || ""}); }
-      var videos = document.querySelectorAll("video");
-      for (var i = 0; i < videos.length; i++) {
-        var video = videos[i];
-        add(video.currentSrc || video.src, "video");
-        var sources = video.querySelectorAll("source[src]");
-        for (var j = 0; j < sources.length; j++) add(sources[j].src, sources[j].getAttribute("type") || "");
+    function unpackPackerBlock(payload, radix, count, symbols) {
+      if (typeof payload !== "string" || !Number.isInteger(radix) || radix < 2 || radix > 62 ||
+          !Number.isInteger(count) || count < 1 || count > 10000) return "";
+      const chars = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+      function encodeBase(num, base) {
+        if (num < base) return chars.charAt(num);
+        return encodeBase(Math.floor(num / base), base) + chars.charAt(num % base);
       }
-      var frames = document.querySelectorAll("iframe[src]");
-      for (var k = 0; k < frames.length; k++) add(frames[k].src, "iframe");
-      var metas = document.querySelectorAll('meta[property="og:video"], meta[property="og:video:url"]');
-      for (var m = 0; m < metas.length; m++) add(metas[m].getAttribute("content"), "video");
-      return JSON.stringify({title: title, urls: urls});      } catch (error) {
-        return JSON.stringify({__error: String(error && (error.stack || error.message) || error)});
+      const dict = new Map();
+      for (let i = count - 1; i >= 0; i--) {
+        const key = encodeBase(i, radix);
+        dict.set(key, symbols[i] || key);
       }
-    })()`);
-    let result;
+      return payload.replace(/\b\w+\b/g, function (word) {
+        return dict.has(word) ? dict.get(word) : word;
+      });
+    }
+
+    function unpackAllPackedScripts(html) {
+      const result = [];
+      const re = /eval\(\s*function\s*\(\s*p\s*,\s*a\s*,\s*c\s*,\s*k\s*,\s*e\s*,\s*[dr]\s*\)\s*\{[\s\S]*?\}\s*\(\s*(['"])([\s\S]*?)\1\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(['"])([\s\S]*?)\5\.split\(\s*['"]\|['"]\s*\)/g;
+      let match;
+      while (result.length < 16 && (match = re.exec(html)) !== null) {
+        try {
+          const payload = match[2].replace(/\\'/g, "'").replace(/\\"/g, '"');
+          const unpacked = unpackPackerBlock(
+            payload,
+            Number(match[3]),
+            Number(match[4]),
+            match[6].split("|")
+          );
+          if (unpacked) result.push(unpacked);
+        } catch (_) {}
+      }
+      return result;
+    }
+
+    function extractStreams(html) {
+      const streams = [];
+      const seen = new Set();
+      let combined = String(html || "") + "\n" + unpackAllPackedScripts(html).join("\n");
+      combined = combined
+        .replace(/\\u002[fF]/g, "/")
+        .replace(/\\u0026/g, "&")
+        .replace(/\\u003[dD]/g, "=")
+        .replace(/\\u003[fF]/g, "?")
+        .replace(/\\\//g, "/")
+        .replace(/&amp;/gi, "&");
+
+      function add(raw, quality) {
+        let url = String(raw || "").trim();
+        if (url.indexOf("//") === 0) url = "https:" + url;
+        if (!/^https?:\/\//i.test(url)) return;
+        if (!/\.(m3u8|mp4|webm|mkv|flv)(?:[?#]|$)/i.test(url) &&
+            !/\/(?:hls|m3u8|master\.txt)\b/i.test(url)) return;
+        if (seen.has(url)) return;
+        seen.add(url);
+        streams.push({quality: quality || "auto", url: url});
+      }
+
+      const media = /(?:https?:)?\/\/[a-zA-Z0-9._~:/?#[\]@!$&()*+,;=%-]+\.(?:m3u8|mp4)(?:\?[a-zA-Z0-9._~:/?#[\]@!$&()*+,;=%-]*)?/gi;
+      let match;
+      while ((match = media.exec(combined)) !== null) add(match[0], /m3u8/i.test(match[0]) ? "auto" : "video");
+
+      const fields = /(?:urlPlay|video_url|hlsUrl|["']?(?:file|source|hls|mp4)["']?)\s*[:=]\s*["']((?:https?:)?\/\/[^"'\s<>]+)["']/gi;
+      while ((match = fields.exec(combined)) !== null) add(match[1], "auto");
+
+      const configs = /(?:m3u8|alternate720)\s*[:=]\s*["']([^"']+)["']/gi;
+      while ((match = configs.exec(combined)) !== null) add(match[1], "auto");
+
+      return streams;
+    }
+
+    let html;
     try {
-      result = typeof raw === "string" ? JSON.parse(raw) : raw;
+      html = await ctx.page.eval(
+        "document.documentElement ? document.documentElement.outerHTML : \\\"\\\""
+      );
     } catch (error) {
-      throw new Error(String(error && (error.stack || error.message) || error));
+      await ctx.log("warning", "读取当前页面 HTML 失败：" + String(error));
+      throw error;
     }
-    if (result && result.__error) throw new Error(result.__error);
-    const variants = [], seen = new Set();
-    const items = result && result.urls ? result.urls : [];
-    for (const item of items) {
-      let url;
-      try { url = new URL(item.url, ctx.url); } catch { continue; }
-      if (!/^https?:$/.test(url.protocol) || seen.has(url.href)) continue;
-      const match = url.pathname.match(/\.(m3u8|mp4|webm|mov|ts)(?:$|\?)/i);
-      const ext = match ? match[1].toLowerCase() : "";
-      const type = String(item.type || "").toLowerCase();
-      if (!ext && !/(mpegurl|x-mpegurl)/.test(type)) continue;
-      seen.add(url.href);
-      const format = ext === "m3u8" || /mpegurl/.test(type) ? "m3u8" : (ext || "mp4");
-      variants.push({quality: "auto", format: format, url: url.href});
-      if (variants.length >= 16) break;
+
+    const streams = extractStreams(html);
+    if (!streams.length) {
+      throw new Error("当前页面中没有找到视频地址，请等待播放器加载后重试");
     }
-    if (!variants.length) throw new Error("没有找到视频地址，请确认播放器已加载后重试");
-    return {title: result && result.title ? result.title : undefined, variants: variants};
+
+    const title = await ctx.page.title();
+    return {
+      title: title || undefined,
+      variants: streams.slice(0, 16).map(function (stream) {
+        return {
+          quality: stream.quality,
+          format: /m3u8|hls|master\.txt/i.test(stream.url) ? "m3u8" : "mp4",
+          url: stream.url
+        };
+      })
+    };
   }
 });
