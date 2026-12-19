@@ -24,34 +24,41 @@
 Nox.register({
   async parse(ctx) {
     const result = await ctx.page.eval(`(() => {
-      const title = document.querySelector('meta[property="og:title"]')?.content || document.title || "";
-      const urls = [];
-      const add = (value, type = "") => {
-        if (typeof value === "string" && value) urls.push({url: value, type});
-      };
-      document.querySelectorAll("video").forEach(video => {
+      try {
+      var titleNode = document.querySelector('meta[property="og:title"]');
+      var title = (titleNode && titleNode.getAttribute("content")) || document.title || "";
+      var urls = [];
+      function add(value, type) { if (typeof value === "string" && value) urls.push({url: value, type: type || ""}); }
+      var videos = document.querySelectorAll("video");
+      for (var i = 0; i < videos.length; i++) {
+        var video = videos[i];
         add(video.currentSrc || video.src, "video");
-        video.querySelectorAll("source[src]").forEach(source => add(source.src, source.type || ""));
-      });
-      document.querySelectorAll('meta[property="og:video"], meta[property="og:video:url"]').forEach(meta => add(meta.content, "video"));
-      return {title, urls};
+        var sources = video.querySelectorAll("source[src]");
+        for (var j = 0; j < sources.length; j++) add(sources[j].src, sources[j].getAttribute("type") || "");
+      }
+      var metas = document.querySelectorAll('meta[property="og:video"], meta[property="og:video:url"]');
+      for (var m = 0; m < metas.length; m++) add(metas[m].getAttribute("content"), "video");
+      return {title: title, urls: urls};      } catch (error) {
+        return {__error: String(error && (error.stack || error.message) || error)};
+      }
     })()`);
-
-    const variants = [];
-    const seen = new Set();
-    for (const item of result?.urls || []) {
+    if (result && result.__error) throw new Error("页面脚本异常：" + result.__error);
+    const variants = [], seen = new Set();
+    const items = result && result.urls ? result.urls : [];
+    for (const item of items) {
       let url;
       try { url = new URL(item.url, ctx.url); } catch { continue; }
       if (!/^https?:$/.test(url.protocol) || seen.has(url.href)) continue;
-      const ext = url.pathname.match(/\.(m3u8|mp4|webm|mov|ts)$/i)?.[1]?.toLowerCase();
-      const type = item.type.toLowerCase();
+      const match = url.pathname.match(/\.(m3u8|mp4|webm|mov|ts)(?:$|\?)/i);
+      const ext = match ? match[1].toLowerCase() : "";
+      const type = String(item.type || "").toLowerCase();
       if (!ext && !/(mpegurl|x-mpegurl)/.test(type)) continue;
       seen.add(url.href);
       const format = ext === "m3u8" || /mpegurl/.test(type) ? "m3u8" : (ext || "mp4");
-      variants.push({quality: "auto", format, url: url.href});
+      variants.push({quality: "auto", format: format, url: url.href});
       if (variants.length >= 16) break;
     }
     if (!variants.length) throw new Error("没有找到视频地址，请确认播放器已加载后重试");
-    return {title: result.title || undefined, variants};
+    return {title: result && result.title ? result.title : undefined, variants: variants};
   }
 });
