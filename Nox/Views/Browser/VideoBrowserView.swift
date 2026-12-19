@@ -145,6 +145,10 @@ struct VideoBrowserView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(browserChromeBackground.ignoresSafeArea())
             .preference(key: BrowserMinimizationPreference.self, value: !showingHome)
+            .preference(
+                key: BrowserTabBarMinimizedPreference.self,
+                value: isScrolledDown && !addressFocused && !showingHome
+            )
             .preference(key: BrowserParseAvailability.self, value: canOpenParsePanel)
             .preference(key: BrowserPageAvailability.self, value: !showingHome)
             .onChange(of: isUsingGenericSniffer, initial: true) { _, isGenericSniffer in
