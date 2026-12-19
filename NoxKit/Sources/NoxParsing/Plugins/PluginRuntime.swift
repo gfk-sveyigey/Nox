@@ -70,10 +70,35 @@ final class PluginRuntime: NSObject {
                 contentWorld: .page
             )
         } catch {
-            throw PluginError.executionFailed(error.localizedDescription)
+            logJavaScriptFailure(stage: "parse", error: error)
+            throw PluginError.executionFailed(Self.describe(error))
         }
 
-        return try Self.decode(raw)
+        do {
+            return try Self.decode(raw)
+        } catch {
+            LogStore.shared.error("[plugin:\(manifest.id)] stage=decode error=\(Self.describe(error))")
+            throw error
+        }
+    }
+
+    private func logJavaScriptFailure(stage: String, error: Error) {
+        LogStore.shared.error("[plugin:\(manifest.id)] stage=\(stage) error=\(Self.describe(error))")
+    }
+
+    private static func describe(_ error: Error) -> String {
+        let ns = error as NSError
+        var parts = ["\(ns.domain) [\(ns.code)]: \(ns.localizedDescription)"]
+        if let underlying = ns.userInfo[NSUnderlyingErrorKey] as? Error {
+            let nested = describe(underlying)
+            if !parts.contains(nested) { parts.append("underlying=\(nested)") }
+        }
+        if let reason = ns.userInfo[NSLocalizedFailureReasonErrorKey] as? String,
+           !reason.isEmpty,
+           !parts.contains(reason) {
+            parts.append("reason=\(reason)")
+        }
+        return parts.joined(separator: " | ")
     }
 
     // MARK: - 装载
@@ -98,6 +123,7 @@ final class PluginRuntime: NSObject {
         } catch {
             prepareTask = nil
             tearDown()
+            logJavaScriptFailure(stage: "prepare", error: error)
             throw error
         }
     }
