@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import NoxCore
+import UIKit
 
 /// The staged file may have a legacy name for merge checkpoint compatibility.
 struct HLSOutput {
@@ -15,6 +16,19 @@ struct HLSOutput {
         let fileExtension = containerExtension(header: header)
         let original = Self(url: merged, fileExtension: fileExtension)
         guard fileExtension == "ts" else { return original }
+
+        return try await exportInForeground(original)
+    }
+
+    @MainActor
+    private static func exportInForeground(_ original: Self) async throws -> Self {
+        // Continued processing keeps Nox running, but does not guarantee that
+        // AVFoundation will finish an export in the background.
+        guard UIApplication.shared.applicationState == .active else {
+            LogStore.shared.info("[hls.output] MP4 export skipped outside foreground; saving TS")
+            return original
+        }
+        let merged = original.url
 
         // Give AVFoundation the actual input extension without copying the video.
         // Use distinct paths so a cancelled attempt cannot publish a partial output.
@@ -44,6 +58,15 @@ struct HLSOutput {
 
         session.outputURL = output
         session.outputFileType = .mp4
+        let observer = NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            session.cancelExport()
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
         try Task.checkCancellation()
         await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
@@ -56,6 +79,7 @@ struct HLSOutput {
         try Task.checkCancellation()
 
         guard session.status == .completed, DownloadStorage.fileSize(at: output) > 0 else {
+            LogStore.shared.info("[hls.output] MP4 export did not complete; saving TS")
             return original
         }
         exported = true
