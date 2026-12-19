@@ -482,7 +482,7 @@ final class PluginRuntime: NSObject {
                 }
 
                 if let finalURL = http.url, !self.manifest.allowsNetwork(finalURL) {
-                    self.reject(id, "重定向地址不在插件允许列表内")
+                    self.reject(id, "重定向地址不在插件允许列表内：\(finalURL.absoluteString)")
                     return
                 }
 
