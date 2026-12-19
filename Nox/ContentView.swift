@@ -225,7 +225,14 @@ struct ContentView: View {
                 Tab(L("设置"), systemImage: "gearshape", value: 2) {
                     SettingsView(manager: downloadManager, aboutRequest: aboutRequest)
                 }
-                Tab(value: 3) { Color.clear } label: {
+                Tab(value: 3, role: .search) {
+                    Color.clear
+                        .onAppear {
+                            guard selectedTab == 3 else { return }
+                            selectedTab = 0
+                            if contextActionEnabled { activateContextAction() }
+                        }
+                } label: {
                         Label(contextActionTitle, systemImage: contextActionImage)
                     }
             }
