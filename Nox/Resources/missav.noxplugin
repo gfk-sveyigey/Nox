@@ -10,7 +10,7 @@
     "schemes": ["https"],
     "hosts": ["missav.live", "missav.ws"]
   },
-  "permissions": ["http", "cookies", "page.title", "log"],
+  "permissions": ["page.eval", "page.title", "cookies", "http", "log"],
   "network": ["missav.live", "missav.ws"]
 }
 ==NoxPlugin== */
