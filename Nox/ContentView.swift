@@ -338,14 +338,14 @@ private struct ContextActionSymbol: View {
             if isBreathing {
                 Image(systemName: name)
                     .symbolEffect(.breathe, isActive: !reduceMotion)
-                    .transition(.asymmetric(
+                    .transition(AsymmetricTransition(
                         insertion: .symbolEffect(.drawOn),
                         removal: .symbolEffect(.drawOff)
                     ))
             } else {
                 Image(systemName: name)
                     .contentTransition(.symbolEffect(.replace))
-                    .transition(.asymmetric(
+                    .transition(AsymmetricTransition(
                         insertion: .symbolEffect(.drawOn),
                         removal: .symbolEffect(.drawOff)
                     ))
