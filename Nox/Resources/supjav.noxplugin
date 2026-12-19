@@ -23,7 +23,7 @@
 
 Nox.register({
   async parse(ctx) {
-    const result = await ctx.page.eval(`(() => {
+    const raw = await ctx.page.eval(`(() => {
       try {
       var titleNode = document.querySelector('meta[property="og:title"]');
       var title = (titleNode && titleNode.getAttribute("content")) || document.title || "";
@@ -40,11 +40,17 @@ Nox.register({
       for (var k = 0; k < frames.length; k++) add(frames[k].src, "iframe");
       var metas = document.querySelectorAll('meta[property="og:video"], meta[property="og:video:url"]');
       for (var m = 0; m < metas.length; m++) add(metas[m].getAttribute("content"), "video");
-      return {title: title, urls: urls};      } catch (error) {
-        return {__error: String(error && (error.stack || error.message) || error)};
+      return JSON.stringify({title: title, urls: urls});      } catch (error) {
+        return JSON.stringify({__error: String(error && (error.stack || error.message) || error)});
       }
     })()`);
-    if (result && result.__error) throw new Error("页面脚本异常：" + result.__error);
+    let result;
+    try {
+      result = typeof raw === "string" ? JSON.parse(raw) : raw;
+    } catch (error) {
+      throw new Error(String(error && (error.stack || error.message) || error));
+    }
+    if (result && result.__error) throw new Error(result.__error);
     const variants = [], seen = new Set();
     const items = result && result.urls ? result.urls : [];
     for (const item of items) {
