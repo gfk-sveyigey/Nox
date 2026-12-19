@@ -334,30 +334,15 @@ private struct ContextActionSymbol: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        Group {
-            if isBreathing {
-                Image(systemName: name)
-                    .symbolEffect(.breathe, isActive: !reduceMotion)
-                    .transition(AsymmetricTransition(
-                        insertion: .symbolEffect(.drawOn),
-                        removal: .symbolEffect(.drawOff)
-                    ))
-            } else {
-                Image(systemName: name)
-                    .contentTransition(.symbolEffect(.replace))
-                    .transition(AsymmetricTransition(
-                        insertion: .symbolEffect(.drawOn),
-                        removal: .symbolEffect(.drawOff)
-                    ))
+        Image(systemName: name)
+            .contentTransition(.symbolEffect(.replace))
+            .symbolEffect(.breathe, isActive: isBreathing && !reduceMotion)
+            .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: name)
+            .transaction { transaction in
+                if reduceMotion {
+                    transaction.disablesAnimations = true
+                }
             }
-        }
-        .animation(reduceMotion ? nil : .smooth(duration: 0.4), value: isBreathing)
-        .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: name)
-        .transaction { transaction in
-            if reduceMotion {
-                transaction.disablesAnimations = true
-            }
-        }
     }
 }
 
