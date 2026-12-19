@@ -17,6 +17,7 @@ struct ContentView: View {
     @State private var browserURL: URL?
     @State private var browserAllowsMinimization = false
     @State private var browserCanParse = false
+    @State private var browserParseStatus = VideoBrowserView.BrowserParseStatus.idle
     @State private var parseRequest = UUID()
     @State private var taskMenuRequest = UUID()
     @State private var aboutRequest = UUID()
@@ -36,6 +37,7 @@ struct ContentView: View {
         mainTabs
         .modifier(NativeBrowserTabMinimization(enabled: selectedTab == 0 && browserAllowsMinimization))
         .onPreferenceChange(BrowserParseAvailability.self) { browserCanParse = $0 }
+        .onPreferenceChange(BrowserParseStatusPreference.self) { browserParseStatus = $0 }
         .onPreferenceChange(BrowserMinimizationPreference.self) { browserAllowsMinimization = $0 }
         .onReceive(NotificationCenter.default.publisher(for: .noxOpenWebsite)) { note in
             guard let url = note.object as? URL else { return }
@@ -157,7 +159,23 @@ struct ContentView: View {
     }
 
     private var contextActionImage: String {
-        selectedTab == 1 ? "square.grid.2x2" : selectedTab == 2 ? "info.circle" : "dot.radiowaves.left.and.right"
+        switch selectedTab {
+        case 1:
+            return "square.grid.2x2"
+        case 2:
+            return "info.circle"
+        default:
+            switch browserParseStatus {
+            case .idle:
+                return "waveform"
+            case .success:
+                return "waveform.badge.checkmark"
+            case .empty:
+                return "waveform.badge.exclamationmark"
+            case .failure:
+                return "waveform.badge.xmark"
+            }
+        }
     }
 
     private var contextActionEnabled: Bool {

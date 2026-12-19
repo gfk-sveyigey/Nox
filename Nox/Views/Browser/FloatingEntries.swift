@@ -12,6 +12,24 @@ import NoxBrowser
 extension VideoBrowserView {
     // MARK: - 悬浮入口（解析 / 嗅探）
 
+    /// 解析入口在主 Tab 栏中显示的状态。
+    enum BrowserParseStatus: Equatable {
+        case idle
+        case success
+        case empty
+        case failure
+    }
+
+    var parseEntryStatus: BrowserParseStatus {
+        // 通用视频嗅探不显示解析结果状态。
+        if isUsingGenericSniffer { return .idle }
+        if parseError != nil { return .failure }
+        if let parsedVideo {
+            return parsedVideo.variants.isEmpty ? .empty : .success
+        }
+        return .idle
+    }
+
     /// 「通用嗅探」在设置页是否开启
     var isSnifferEnabled: Bool {
         appState.isSiteEnabled(SnifferSite.identifier)
@@ -71,4 +89,12 @@ struct BrowserMinimizationPreference: PreferenceKey {
 struct BrowserParseAvailability: PreferenceKey {
     static var defaultValue = false
     static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
+}
+
+struct BrowserParseStatusPreference: PreferenceKey {
+    static var defaultValue = VideoBrowserView.BrowserParseStatus.idle
+    static func reduce(value: inout VideoBrowserView.BrowserParseStatus,
+                       nextValue: () -> VideoBrowserView.BrowserParseStatus) {
+        value = nextValue()
+    }
 }

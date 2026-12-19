@@ -140,6 +140,7 @@ struct VideoBrowserView: View {
             .background(browserChromeBackground.ignoresSafeArea())
             .preference(key: BrowserMinimizationPreference.self, value: !showingHome)
             .preference(key: BrowserParseAvailability.self, value: canOpenParsePanel)
+            .preference(key: BrowserParseStatusPreference.self, value: parseEntryStatus)
             .onChange(of: parseRequest) { _, _ in openParsePanel() }
             .sheet(isPresented: $showSniffer) {
                 SnifferSheet(onRescan: { await parser.rescanPage() }, onDownload: { download($0) })
