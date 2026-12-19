@@ -77,6 +77,18 @@ final class NoxAppDelegate: UIResponder, UIApplicationDelegate {
     func applicationDidBecomeActive(_ application: UIApplication) {
         IncomingURLCenter.shared.sceneDidBecomeActive()
     }
+
+    func application(
+        _ application: UIApplication,
+        continue userActivity: NSUserActivity,
+        restorationHandler: @escaping ([UIUserActivityRestoring]?) -> Void
+    ) -> Bool {
+        if let url = userActivity.webpageURL {
+            IncomingURLCenter.shared.submit(url, source: "user-activity")
+            return true
+        }
+        return false
+    }
 }
 
 @MainActor
@@ -123,6 +135,15 @@ final class NoxSceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     func sceneDidBecomeActive(_ scene: UIScene) {
         IncomingURLCenter.shared.sceneDidBecomeActive()
+    }
+
+    func scene(
+        _ scene: UIScene,
+        continue userActivity: NSUserActivity
+    ) {
+        if let url = userActivity.webpageURL {
+            IncomingURLCenter.shared.submit(url, source: "scene-activity")
+        }
     }
 
     func sceneDidEnterBackground(_ scene: UIScene) {
