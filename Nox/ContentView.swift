@@ -42,12 +42,6 @@ struct ContentView: View {
         .onPreferenceChange(BrowserPageAvailability.self) { browserHasPage = $0 }
         .onPreferenceChange(BrowserUsesGenericSnifferPreference.self) { browserUsesGenericSniffer = $0 }
         .onPreferenceChange(BrowserParseStatusPreference.self) { browserParseStatus = $0 }
-        .onChange(of: selectedTab) { _, newValue in
-            guard newValue == 0 else { return }
-            DispatchQueue.main.async {
-                NotificationCenter.default.post(name: .noxRefreshBrowserActionTabIcon, object: nil)
-            }
-        }
         .onPreferenceChange(BrowserMinimizationPreference.self) { browserAllowsMinimization = $0 }
         .onReceive(NotificationCenter.default.publisher(for: .noxOpenWebsite)) { note in
             guard let url = note.object as? URL else { return }
@@ -164,6 +158,10 @@ struct ContentView: View {
         selectedTab = value
     }
 
+    private var contextActionTab: ContextActionTab {
+        ContextActionTab(title: contextActionTitle, image: contextActionImage)
+    }
+
     private var contextActionTitle: String {
         selectedTab == 1 ? L("任务总览") : selectedTab == 2 ? L("关于") : L("解析")
     }
@@ -236,11 +234,13 @@ struct ContentView: View {
                 Tab(L("设置"), systemImage: "gearshape", value: 2) {
                     SettingsView(manager: downloadManager, aboutRequest: aboutRequest)
                 }
-                Tab(value: 3, role: .search) { Color.clear } label: {
-                        Label(contextActionTitle, systemImage: contextActionImage)
+                ForEach([contextActionTab]) { actionTab in
+                    Tab(value: 3, role: .search) { Color.clear } label: {
+                        Label(actionTab.title, systemImage: actionTab.image)
                     }
+                }
             }
-            .background(ParseTabAvailability(isEnabled: true, isBrowserActive: selectedTab == 0, systemImageName: contextActionImage) { activateContextAction() })
+            .background(ParseTabAvailability(isEnabled: true) { activateContextAction() })
         } else {
             TabView(selection: tabSelection) {
                 browser.tabItem { Label(L("浏览"), systemImage: "safari") }.tag(0)
@@ -248,13 +248,15 @@ struct ContentView: View {
                     .tabItem { Label(L("任务"), systemImage: "arrow.down.circle") }.tag(1)
                 SettingsView(manager: downloadManager, aboutRequest: aboutRequest)
                     .tabItem { Label(L("设置"), systemImage: "gearshape") }.tag(2)
-                Color.clear
-                    .tabItem {
-                        Label(contextActionTitle, systemImage: contextActionImage)
-                    }
-                    .tag(3)
+                ForEach([contextActionTab]) { actionTab in
+                    Color.clear
+                        .tabItem {
+                            Label(actionTab.title, systemImage: actionTab.image)
+                        }
+                        .tag(3)
+                }
             }
-            .background(ParseTabAvailability(isEnabled: true, isBrowserActive: selectedTab == 0, systemImageName: contextActionImage) { activateContextAction() })
+            .background(ParseTabAvailability(isEnabled: true) { activateContextAction() })
         }
     }
 
@@ -312,21 +314,20 @@ private struct NativeBrowserTabMinimization: ViewModifier {
     }
 }
 
-/// Keep the action tab's native disabled appearance and accessibility state in sync.
-private extension Notification.Name {
-    static let noxRefreshBrowserActionTabIcon = Notification.Name("noxRefreshBrowserActionTabIcon")
+private struct ContextActionTab: Identifiable {
+    let title: String
+    let image: String
+
+    var id: String { "\(title)|\(image)" }
 }
 
+/// Keep action-tab interception and availability in UIKit while SwiftUI owns its label.
 private struct ParseTabAvailability: UIViewControllerRepresentable {
     let isEnabled: Bool
-    let isBrowserActive: Bool
-    let systemImageName: String
     let onParse: () -> Void
     func makeUIViewController(context: Context) -> Controller { Controller() }
     func updateUIViewController(_ controller: Controller, context: Context) {
         controller.actionEnabled = isEnabled
-        controller.isBrowserActive = isBrowserActive
-        controller.systemImageName = systemImageName
         controller.onParse = onParse
         controller.updateItem()
         DispatchQueue.main.async { controller.updateItem() }
@@ -336,8 +337,6 @@ private struct ParseTabAvailability: UIViewControllerRepresentable {
     }
     final class Controller: UIViewController, UITabBarControllerDelegate {
         var actionEnabled = false
-        var isBrowserActive = false
-        var systemImageName = "waveform"
         var onParse: (() -> Void)?
         private weak var observedTabs: UITabBarController?
         private weak var originalDelegate: UITabBarControllerDelegate?
@@ -372,13 +371,6 @@ private struct ParseTabAvailability: UIViewControllerRepresentable {
             if originalDelegate?.responds(to: selector) == true { return originalDelegate }
             return super.forwardingTarget(for: selector)
         }
-        override func viewDidLoad() {
-            super.viewDidLoad()
-            NotificationCenter.default.addObserver(self, selector: #selector(refreshBrowserIcon), name: .noxRefreshBrowserActionTabIcon, object: nil)
-        }
-        @objc private func refreshBrowserIcon() {
-            updateItem()
-        }
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
             updateItem()
@@ -388,7 +380,6 @@ private struct ParseTabAvailability: UIViewControllerRepresentable {
             updateItem()
         }
         func updateItem() {
-            guard isBrowserActive else { return }
             func findTabs(_ controller: UIViewController) -> UITabBarController? {
                 if let tabs = controller as? UITabBarController { return tabs }
                 for child in controller.children {
@@ -405,11 +396,7 @@ private struct ParseTabAvailability: UIViewControllerRepresentable {
                 tabs.delegate = self
             }
             guard items.count == 4 else { return }
-            let actionItem = items[3]
-            let actionImage = UIImage(systemName: systemImageName)
-            actionItem.image = actionImage
-            actionItem.selectedImage = actionImage
-            actionItem.isEnabled = actionEnabled
+            items[3].isEnabled = actionEnabled
             items[3].setTitleTextAttributes([.foregroundColor: UIColor.secondaryLabel], for: .normal)
             items[3].setTitleTextAttributes([.foregroundColor: UIColor.tertiaryLabel], for: .disabled)
         }
