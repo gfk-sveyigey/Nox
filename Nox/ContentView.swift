@@ -40,7 +40,6 @@ struct ContentView: View {
         .modifier(NativeBrowserTabMinimization(enabled: selectedTab == 0 && browserAllowsMinimization))
         .onPreferenceChange(BrowserParseAvailability.self) { browserCanParse = $0 }
         .onPreferenceChange(BrowserPageAvailability.self) { browserHasPage = $0 }
-        .onPreferenceChange(BrowserParseStatusPreference.self) { browserParseStatus = $0 }
         .onPreferenceChange(BrowserMinimizationPreference.self) { browserAllowsMinimization = $0 }
         .onReceive(NotificationCenter.default.publisher(for: .noxOpenWebsite)) { note in
             guard let url = note.object as? URL else { return }
@@ -220,7 +219,8 @@ struct ContentView: View {
     private var browser: some View {
         VideoBrowserView(appState: appState, downloads: downloadManager,
                          requestedURL: $browserURL, parseRequest: parseRequest,
-                         browserUsesGenericSniffer: $browserUsesGenericSniffer)
+                         browserUsesGenericSniffer: $browserUsesGenericSniffer,
+                         browserParseStatus: $browserParseStatus)
     }
 
     @ViewBuilder

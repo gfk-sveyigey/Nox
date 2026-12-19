@@ -19,6 +19,7 @@ struct VideoBrowserView: View {
 
     @Binding var requestedURL: URL?
     @Binding var browserUsesGenericSniffer: Bool
+    @Binding var browserParseStatus: BrowserParseStatus
     var parseRequest: UUID
 
     @State var address = ""
@@ -69,12 +70,14 @@ struct VideoBrowserView: View {
         downloads: DownloadManager,
         requestedURL: Binding<URL?>,
         parseRequest: UUID,
-        browserUsesGenericSniffer: Binding<Bool>
+        browserUsesGenericSniffer: Binding<Bool>,
+        browserParseStatus: Binding<BrowserParseStatus>
     ) {
         _parser = StateObject(wrappedValue: VideoParser(sites: appState, desktopMode: appState.browserDesktopMode))
         _downloads = ObservedObject(wrappedValue: downloads)
         _requestedURL = requestedURL
         _browserUsesGenericSniffer = browserUsesGenericSniffer
+        _browserParseStatus = browserParseStatus
         self.parseRequest = parseRequest
     }
 
@@ -144,9 +147,11 @@ struct VideoBrowserView: View {
             .preference(key: BrowserMinimizationPreference.self, value: !showingHome)
             .preference(key: BrowserParseAvailability.self, value: canOpenParsePanel)
             .preference(key: BrowserPageAvailability.self, value: !showingHome)
-            .preference(key: BrowserParseStatusPreference.self, value: parseEntryStatus)
             .onChange(of: isUsingGenericSniffer, initial: true) { _, isGenericSniffer in
                 browserUsesGenericSniffer = isGenericSniffer
+            }
+            .onChange(of: parseEntryStatus, initial: true) { _, status in
+                browserParseStatus = status
             }
             .onChange(of: parseRequest) { _, _ in openParsePanel() }
             .sheet(isPresented: $showSniffer) {
