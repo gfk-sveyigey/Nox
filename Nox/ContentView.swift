@@ -322,14 +322,19 @@ private struct ParseTabAvailability: UIViewControllerRepresentable {
 
         // A parse tap is an action, never a tab selection. Reject it before
         // UIKit changes the selected controller or expands the minimized bar.
-        func tabBarController(_ tabBarController: UITabBarController,
-                              shouldSelect viewController: UIViewController) -> Bool {
+        func shouldSelectTab(_ tabBarController: UITabBarController,
+                             viewController: UIViewController) -> Bool {
             if let controllers = tabBarController.viewControllers,
                controllers.count == 4, controllers[3] === viewController {
                 if actionEnabled { onParse?() }
                 return false
             }
             return originalDelegate?.tabBarController?(tabBarController, shouldSelect: viewController) ?? true
+        }
+
+        func tabBarController(_ tabBarController: UITabBarController,
+                              shouldSelect viewController: UIViewController) -> Bool {
+            shouldSelectTab(tabBarController, viewController: viewController)
         }
 
         override func responds(to selector: Selector!) -> Bool {
