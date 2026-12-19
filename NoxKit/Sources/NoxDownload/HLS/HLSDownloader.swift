@@ -313,7 +313,7 @@ final class HLSDownloader {
 
         try Task.checkCancellation()
 
-        LogStore.shared.info("[hls.output] merging \(total) segments")
+        await LogStore.shared.info("[hls.output] merging \(total) segments")
         let identity = "hls-\(signature)-\(total)-\(initPart != nil)"
         try await Task.detached(priority: .utility) {
             try DownloadStorage.concatenate(
@@ -325,7 +325,7 @@ final class HLSDownloader {
 
         // 分片目录由 finishHLS 在确认写入成品后统一清理：
         // 旧 run 在这里删会把新 run 正在续传的分片一起删掉。
-        LogStore.shared.info("[hls.output] segment merge complete")
+        await LogStore.shared.info("[hls.output] segment merge complete")
         return try await HLSOutput.prepare(merged)
     }
 
