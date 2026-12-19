@@ -81,6 +81,10 @@
         <dict>
             <key>CFBundleTypeRole</key>
             <string>Viewer</string>
+            <key>CFBundleTypeIconFiles</key>
+            <array>
+                <string>AppIcon</string>
+            </array>
             <key>CFBundleURLName</key>
             <string>com.aholic.nox.link</string>
             <key>CFBundleURLSchemes</key>
@@ -117,7 +121,11 @@
             <string>Nox Plugin</string>
             <key>UTTypeConformsTo</key>
             <array>
-                <string>public.plain-text</string>
+                <string>public.data</string>
+            </array>
+            <key>UTTypeIconFiles</key>
+            <array>
+                <string>AppIcon</string>
             </array>
             <key>UTTypeTagSpecification</key>
             <dict>
