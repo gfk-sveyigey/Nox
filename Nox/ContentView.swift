@@ -356,7 +356,7 @@ private struct ContextActionSymbol: View {
         ZStack {
             Image(systemName: displayedName)
                 .id(displayedName)
-                .transition(.asymmetric(
+                .transition(AsymmetricTransition(
                     insertion: .symbolEffect(.drawOn),
                     removal: .symbolEffect(.drawOff)
                 ))
