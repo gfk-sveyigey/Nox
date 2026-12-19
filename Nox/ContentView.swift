@@ -180,7 +180,7 @@ struct ContentView: View {
                     ? "dot.radiowaves.left.and.right" : "waveform.slash"
             }
             switch browserParseStatus {
-            case .idle:
+            case .idle, .parsing:
                 return "waveform"
             case .success:
                 return "waveform.badge.checkmark"
@@ -252,7 +252,11 @@ struct ContentView: View {
                         Label {
                             Text(actionTab.title)
                         } icon: {
-                            ContextActionSymbol(name: actionTab.image, isBrowserSelected: selectedTab == 0)
+                            ContextActionSymbol(
+                                name: actionTab.image,
+                                isBrowserSelected: selectedTab == 0,
+                                isBreathing: selectedTab == 0 && browserParseStatus == .parsing
+                            )
                         }
                     }
                 }
@@ -343,35 +347,39 @@ private struct ContextActionTab: Identifiable {
 private struct ContextActionSymbol: View {
     let name: String
     let isBrowserSelected: Bool
+    let isBreathing: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var displayedName: String
 
-    init(name: String, isBrowserSelected: Bool) {
+    init(name: String, isBrowserSelected: Bool, isBreathing: Bool) {
         self.name = name
         self.isBrowserSelected = isBrowserSelected
+        self.isBreathing = isBreathing
         _displayedName = State(initialValue: name)
     }
 
     var body: some View {
-        ZStack {
-            Image(systemName: displayedName)
-                .id(displayedName)
-                .transition(AsymmetricTransition(
-                    insertion: .symbolEffect(.drawOn),
-                    removal: .symbolEffect(.drawOff)
-                ))
-        }
-        .onChange(of: name) { _, newName in
-            var transaction = Transaction()
-            if isBrowserSelected && !reduceMotion {
-                transaction.animation = .easeInOut(duration: 0.4)
-            } else {
-                transaction.disablesAnimations = true
+        Image(systemName: displayedName)
+            .id(displayedName)
+            .transition(AsymmetricTransition(
+                insertion: .symbolEffect(.drawOn),
+                removal: .symbolEffect(.drawOff)
+            ))
+            .symbolEffect(.breathe, isActive: isBreathing && !reduceMotion)
+            .onChange(of: name) { _, newName in
+                guard displayedName != newName else { return }
+                if isBrowserSelected && !reduceMotion {
+                    withAnimation(.easeInOut(duration: 0.4)) {
+                        displayedName = newName
+                    }
+                } else {
+                    var transaction = Transaction()
+                    transaction.disablesAnimations = true
+                    withTransaction(transaction) {
+                        displayedName = newName
+                    }
+                }
             }
-            withTransaction(transaction) {
-                displayedName = newName
-            }
-        }
     }
 }
 

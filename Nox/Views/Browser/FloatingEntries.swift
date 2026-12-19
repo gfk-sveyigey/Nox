@@ -15,6 +15,7 @@ extension VideoBrowserView {
     /// 解析入口在主 Tab 栏中显示的状态。
     enum BrowserParseStatus: Equatable {
         case idle
+        case parsing
         case success
         case empty
         case failure
@@ -23,6 +24,7 @@ extension VideoBrowserView {
     var parseEntryStatus: BrowserParseStatus {
         // 通用视频嗅探不显示解析结果状态。
         if isUsingGenericSniffer { return .idle }
+        if isParsing { return .parsing }
         if parseError != nil { return .failure }
         if let parsedVideo {
             return parsedVideo.variants.isEmpty ? .empty : .success
