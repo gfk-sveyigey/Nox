@@ -200,7 +200,9 @@ struct ContentView: View {
     private var tabSelection: Binding<Int> {
         Binding(get: { selectedTab }, set: { value in
             if value == 3 {
-                activateContextAction()
+                // 解析入口是动作按钮，不允许 TabView 切到它绑定的空页面。
+                selectedTab = 0
+                if contextActionEnabled { activateContextAction() }
             } else {
                 selectTab(value)
             }
@@ -223,7 +225,7 @@ struct ContentView: View {
                 Tab(L("设置"), systemImage: "gearshape", value: 2) {
                     SettingsView(manager: downloadManager, aboutRequest: aboutRequest)
                 }
-                Tab(value: 3, role: .search) { Color.clear } label: {
+                Tab(value: 3) { Color.clear } label: {
                         Label(contextActionTitle, systemImage: contextActionImage)
                     }
             }
