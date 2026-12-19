@@ -157,10 +157,6 @@ struct ContentView: View {
         selectedTab = value
     }
 
-    private var contextActionTab: ContextActionTab {
-        ContextActionTab(title: contextActionTitle, image: contextActionImage)
-    }
-
     private var contextActionTitle: String {
         selectedTab == 1 ? L("任务总览") : selectedTab == 2 ? L("关于") : L("解析")
     }
@@ -247,17 +243,14 @@ struct ContentView: View {
                 Tab(L("设置"), systemImage: "gearshape", value: 2) {
                     SettingsView(manager: downloadManager, aboutRequest: aboutRequest)
                 }
-                ForEach([contextActionTab], id: \.title) { actionTab in
-                    Tab(value: 3, role: .search) { Color.clear } label: {
-                        Label {
-                            Text(actionTab.title)
-                        } icon: {
-                            ContextActionSymbol(
-                                name: actionTab.image,
-                                isBrowserSelected: selectedTab == 0,
-                                isBreathing: selectedTab == 0 && browserParseStatus == .parsing
-                            )
-                        }
+                Tab(value: 3, role: .search) { Color.clear } label: {
+                    Label {
+                        Text(contextActionTitle)
+                    } icon: {
+                        ContextActionSymbol(
+                            name: contextActionImage,
+                            isBreathing: selectedTab == 0 && browserParseStatus == .parsing
+                        )
                     }
                 }
             }
@@ -269,13 +262,11 @@ struct ContentView: View {
                     .tabItem { Label(L("任务"), systemImage: "arrow.down.circle") }.tag(1)
                 SettingsView(manager: downloadManager, aboutRequest: aboutRequest)
                     .tabItem { Label(L("设置"), systemImage: "gearshape") }.tag(2)
-                ForEach([contextActionTab]) { actionTab in
-                    Color.clear
-                        .tabItem {
-                            Label(actionTab.title, systemImage: actionTab.image)
-                        }
-                        .tag(3)
-                }
+                Color.clear
+                    .tabItem {
+                        Label(contextActionTitle, systemImage: contextActionImage)
+                    }
+                    .tag(3)
             }
             .background(ParseTabAvailability(isEnabled: true) { activateContextAction() })
         }
@@ -335,51 +326,38 @@ private struct NativeBrowserTabMinimization: ViewModifier {
     }
 }
 
-private struct ContextActionTab: Identifiable {
-    let title: String
-    let image: String
-
-    var id: String { "\(title)|\(image)" }
-}
-
-/// Animate state changes inside the icon while preserving the native tab item.
+/// Keep the parse action's Tab identity stable while animating its changing symbol.
 @available(iOS 26.0, *)
 private struct ContextActionSymbol: View {
     let name: String
-    let isBrowserSelected: Bool
     let isBreathing: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var displayedName: String
-
-    init(name: String, isBrowserSelected: Bool, isBreathing: Bool) {
-        self.name = name
-        self.isBrowserSelected = isBrowserSelected
-        self.isBreathing = isBreathing
-        _displayedName = State(initialValue: name)
-    }
 
     var body: some View {
-        Image(systemName: displayedName)
-            .id(displayedName)
-            .transition(AsymmetricTransition(
-                insertion: .symbolEffect(.drawOn),
-                removal: .symbolEffect(.drawOff)
-            ))
-            .symbolEffect(.breathe, isActive: isBreathing && !reduceMotion)
-            .onChange(of: name) { _, newName in
-                guard displayedName != newName else { return }
-                if isBrowserSelected && !reduceMotion {
-                    withAnimation(.easeInOut(duration: 0.4)) {
-                        displayedName = newName
-                    }
-                } else {
-                    var transaction = Transaction()
-                    transaction.disablesAnimations = true
-                    withTransaction(transaction) {
-                        displayedName = newName
-                    }
-                }
+        Group {
+            if isBreathing {
+                Image(systemName: name)
+                    .symbolEffect(.breathe, isActive: !reduceMotion)
+                    .transition(.asymmetric(
+                        insertion: .symbolEffect(.drawOn),
+                        removal: .symbolEffect(.drawOff)
+                    ))
+            } else {
+                Image(systemName: name)
+                    .contentTransition(.symbolEffect(.replace))
+                    .transition(.asymmetric(
+                        insertion: .symbolEffect(.drawOn),
+                        removal: .symbolEffect(.drawOff)
+                    ))
             }
+        }
+        .animation(reduceMotion ? nil : .smooth(duration: 0.4), value: isBreathing)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: name)
+        .transaction { transaction in
+            if reduceMotion {
+                transaction.disablesAnimations = true
+            }
+        }
     }
 }
 
