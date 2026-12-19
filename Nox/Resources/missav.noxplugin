@@ -123,6 +123,7 @@ Nox.register({
 
     const title = await ctx.page.title();
     if (!streams.length) {
+      await ctx.log("info", "MissAV 提取到 0 条媒体地址");
       return {title: title || undefined, variants: []};
     }
     return {
