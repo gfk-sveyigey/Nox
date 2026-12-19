@@ -482,6 +482,16 @@ final class PluginRuntime: NSObject {
                 }
 
                 if let finalURL = http.url, !self.manifest.allowsNetwork(finalURL) {
+                    let returnRedirect = (params["returnRedirectURL"] as? NSNumber)?.boolValue ?? false
+                    if returnRedirect {
+                        self.resolve(id, value: [
+                            "status": http.statusCode,
+                            "url": finalURL.absoluteString,
+                            "headers": [:] as [String: String],
+                            "body": ""
+                        ])
+                        return
+                    }
                     self.reject(id, "重定向地址不在插件允许列表内：\(finalURL.absoluteString)")
                     return
                 }

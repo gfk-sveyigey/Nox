@@ -136,13 +136,17 @@ Nox.register({
           headers: headers,
           useCookies: true,
           responseType: "text",
-          timeoutMs: 20000
+          timeoutMs: 20000,
+          returnRedirectURL: true
         });
         if (response.status < 200 || response.status >= 300) {
           await ctx.log("warning", "播放器接口 HTTP " + String(response.status));
           continue;
         }
         const found = extractStreams(response.body || "");
+        if (!found.length && response.url && response.url !== requestURL) {
+          found.push({quality: "auto", url: response.url});
+        }
         for (let j = 0; j < found.length && streams.length < 16; j++) {
           if (!streams.some(function (item) { return item.url === found[j].url; })) {
             streams.push(found[j]);
