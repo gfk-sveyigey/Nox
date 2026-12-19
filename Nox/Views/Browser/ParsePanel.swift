@@ -60,9 +60,12 @@ extension VideoBrowserView {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(L("关闭")) {
+                    Button {
                         showParseSheet = false
+                    } label: {
+                        Image(systemName: "xmark")
                     }
+                    .accessibilityLabel(L("关闭"))
                 }
 
                 // 解析失败或结果过期时，不必退回页面重开面板，直接在这里重试。

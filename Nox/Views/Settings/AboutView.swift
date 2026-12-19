@@ -69,8 +69,6 @@ struct AboutView: View {
         }
         .background(Color(.systemGroupedBackground).ignoresSafeArea())
         .buttonStyle(.plain)
-        .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
-        .toolbarBackground(.visible, for: .navigationBar)
         .navigationTitle(L("关于"))
         .navigationBarTitleDisplayMode(.inline)
     }

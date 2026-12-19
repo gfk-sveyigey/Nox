@@ -31,11 +31,6 @@ struct SettingsView: View {
             .sheet(isPresented: $showingAbout) {
                 NavigationStack {
                     AboutView()
-                        .toolbar {
-                            ToolbarItem(placement: .confirmationAction) {
-                                Button(L("完成")) { showingAbout = false }
-                            }
-                        }
                 }
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
