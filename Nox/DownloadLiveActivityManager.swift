@@ -28,6 +28,7 @@ final class DownloadLiveActivityManager {
     private var cleanupTask: Task<Void, Never>?
     private var cleaningIDs = Set<String>()
     private var startupTask: Task<Void, Never>?
+    private var didLogBackgroundCreationDeferral = false
     /// 进度定时器每秒刷新一次；Live Activity 合并到约 1 秒一次，
     /// 既不会错过保活方式的进度变化，也不会因过密更新被系统节流。
     private static let minimumUpdateInterval: TimeInterval = 1.0
@@ -82,10 +83,22 @@ final class DownloadLiveActivityManager {
         downloads
             .merge(with: managerChanges)
             .merge(with: modeChanges)
-            .merge(with: pictureInPictureStarted)
             .throttle(for: .milliseconds(250), scheduler: RunLoop.main, latest: true)
             .sink { [weak self] in
                 Task { @MainActor in self?.refresh(force: false) }
+            }
+            .store(in: &cancellables)
+
+        // PiP didStart must refresh immediately. If it shares the download throttle,
+        // the 250 ms delay can push Activity.request past didEnterBackground.
+        pictureInPictureStarted
+            .receive(on: RunLoop.main)
+            .sink { [weak self] in
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.logDiagnostic("PiP didStart received · refreshing Live Activity immediately")
+                    self.refresh(force: true)
+                }
             }
             .store(in: &cancellables)
 
@@ -125,6 +138,9 @@ final class DownloadLiveActivityManager {
     }
 
     private func refreshForLifecycle(_ event: String) {
+        if event == "didBecomeActive" {
+            didLogBackgroundCreationDeferral = false
+        }
         if let activity {
             logDiagnostic("lifecycle \(event) · \(activitySummary(activity))")
         }
@@ -210,16 +226,18 @@ final class DownloadLiveActivityManager {
         }
 
         if activity == nil {
-            // PiP 模式等待系统真正 didStart 后再创建活动。
-            // Activity.request 与 startPictureInPicture 并行时，iOS 可能保留活动状态却不把它放入灵动岛。
-            if downloadManager.isWaitingForPictureInPictureStart {
-                logDiagnostic("等待 PiP didStart 后创建活动")
-                return
-            }
+            // 下载实时活动独立于 PiP：任务启动时就请求创建，不等待 PiP didStart。
+            // PiP 启动完成后收到的独立事件只会刷新这个活动。
             // Activity.request 只能在 App 前台发起。`.inactive` 仍属于前台
             // （例如画中画启动、切换 App 的瞬间），也允许尝试；真正的
             // `.background` 只能等下一次进入前台再开始展示。
-            guard canRequestActivity else { return }
+            guard canRequestActivity else {
+                if !didLogBackgroundCreationDeferral {
+                    didLogBackgroundCreationDeferral = true
+                    logDiagnostic("creation deferred until foreground · PiP didStart=\(downloadManager.isPictureInPictureDisplaying)")
+                }
+                return
+            }
             startActivity(with: state)
         } else {
             updateActivity(with: state, force: force)
@@ -386,6 +404,7 @@ final class DownloadLiveActivityManager {
             observeActivityState(created, source: "created")
             lastState = state
             lastUpdateAt = .now
+            didLogBackgroundCreationDeferral = false
             LogStore.shared.info(
                 "[activity] started · app=\(UIApplication.shared.applicationState.rawValue)"
             )
