@@ -11,6 +11,9 @@ struct KeepAliveSettingsView: View {
     @EnvironmentObject var appState: AppState
     @ObservedObject var localization = LocalizationManager.shared
     @ObservedObject var manager: DownloadManager
+    @AppStorage("Nox.islandRefreshVideoWidth") private var islandRefreshVideoWidth = 320.0
+    @AppStorage("Nox.islandRefreshVideoHeight") private var islandRefreshVideoHeight = 180.0
+    @State private var islandRefreshPiPStatus = ""
 
     init(manager: DownloadManager) {
         _manager = ObservedObject(wrappedValue: manager)
@@ -61,12 +64,52 @@ struct KeepAliveSettingsView: View {
                         )
                     }
                 }
+
+                if appState.keepAliveMode == .pictureInPicture {
+                    VStack(alignment: .leading, spacing: 9) {
+                        HStack {
+                            Text(L("灵动岛刷新辅助 PiP 视频尺寸"))
+                            Spacer()
+                            Text("\(Int(islandRefreshVideoWidth)) × \(Int(islandRefreshVideoHeight)) px")
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+
+                        HStack(spacing: 8) {
+                            Text(L("宽"))
+                                .foregroundStyle(.secondary)
+                            Slider(value: $islandRefreshVideoWidth, in: 160...1280, step: 16)
+                        }
+
+                        HStack(spacing: 8) {
+                            Text(L("高"))
+                                .foregroundStyle(.secondary)
+                            Slider(value: $islandRefreshVideoHeight, in: 90...720, step: 18)
+                        }
+
+                        IslandRefreshPiPPreview(
+                            videoWidth: Int(islandRefreshVideoWidth),
+                            videoHeight: Int(islandRefreshVideoHeight),
+                            status: $islandRefreshPiPStatus
+                        )
+                        .frame(height: 150)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                        if !islandRefreshPiPStatus.isEmpty {
+                            Text(islandRefreshPiPStatus)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
             } footer: {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(appState.keepAliveMode.detail)
                     if appState.keepAliveMode == .pictureInPicture {
                         Text(L("拖动到最左即最小：窗口高 0.1pt，视觉隐藏、不影响操作；越往右窗口越大。"))
-                        Text(L("使用画中画保活时，实时活动可能不会显示在灵动岛上。遇到这种情况，请在其他 App 中启动一个画中画窗口，再查看灵动岛。"))
+                        Text(L("使用画中画保活时，实时活动可能不会显示在灵动岛上。遇到这种情况，可用下面的计算视频辅助 PiP 测试触发系统刷新。"))
+                        Text(L("辅助 PiP 不是保活窗口；视频由画布实时生成，宽高用于调整视频画幅。请直接点预览内的「启动辅助 PiP」测试。"))
                     }
                 }
             }
