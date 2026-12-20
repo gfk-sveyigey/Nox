@@ -53,6 +53,20 @@ struct ContentView: View {
         .environmentObject(appState)
         .environmentObject(pluginImport)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        #if DEBUG
+        .overlay(alignment: .topTrailing) {
+            if selectedTab == 0 {
+                TabAnimationDiagnostics(
+                    status: browserParseStatus,
+                    symbolName: contextActionImage,
+                    isBreathing: browserParseStatus == .parsing
+                )
+                .padding(.top, 8)
+                .padding(.trailing, 8)
+                .allowsHitTesting(false)
+            }
+        }
+        #endif
         .overlay {
             if !startupFinished {
                 StartupView()
@@ -325,6 +339,47 @@ private struct NativeBrowserTabMinimization: ViewModifier {
         }
     }
 }
+
+#if DEBUG
+/// Temporary on-device probe: compares a native Tab label's Breathe effect with
+/// the same SF Symbol rendered in an ordinary SwiftUI overlay.
+private struct TabAnimationDiagnostics: View {
+    let status: VideoBrowserView.BrowserParseStatus
+    let symbolName: String
+    let isBreathing: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var statusName: String {
+        switch status {
+        case .idle: return "idle"
+        case .parsing: return "parsing"
+        case .success: return "success"
+        case .empty: return "empty"
+        case .failure: return "failure"
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: symbolName)
+                .contentTransition(.symbolEffect(.replace))
+                .symbolEffect(.breathe, isActive: isBreathing && !reduceMotion)
+                .font(.system(size: 18))
+                .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: symbolName)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Tab: \(statusName) · \(symbolName)")
+                Text("Overlay: breathe \(isBreathing ? "ON" : "OFF") · Reduce Motion \(reduceMotion ? "ON" : "OFF")")
+            }
+            .font(.system(size: 10, design: .monospaced))
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(.regularMaterial, in: Capsule())
+        .overlay(Capsule().strokeBorder(.secondary.opacity(0.25)))
+        .accessibilityElement(children: .combine)
+    }
+}
+#endif
 
 /// Keep the parse action's Tab identity stable while animating its changing symbol.
 @available(iOS 26.0, *)
