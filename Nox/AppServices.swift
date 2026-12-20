@@ -13,7 +13,6 @@ final class AppServices {
     let appState: AppState
     let downloadManager: DownloadManager
     let liveActivity: DownloadLiveActivityManager
-    let videoPiPTest = VideoPiPTestController()
 
     private init() {
         let state = AppState()
