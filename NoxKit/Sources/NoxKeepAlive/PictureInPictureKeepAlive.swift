@@ -94,9 +94,6 @@ final class PictureInPictureKeepAlive: NSObject, KeepAliveStrategy {
     private weak var sourceView: UIView?
     private var sourceWidth: NSLayoutConstraint?
     private var sourceHeight: NSLayoutConstraint?
-    /// PiP 与 Live Activity 冲突诊断：暂时关闭内部共存保护，保留普通 PiP。
-    /// 恢复时改为 true，并重新验证灵动岛是否会在 PiP 启动后消失。
-    private let useCoexistenceProtection = false
     private var coexistence: PiPCoexistenceProtection?
     /// 这一次「停止」是我们自己发起的（任务结束 / 切保活方式），
     /// 用来把 `didStop` 和「用户或系统关掉了画中画」区分开。
@@ -235,7 +232,7 @@ final class PictureInPictureKeepAlive: NSObject, KeepAliveStrategy {
     private func ensureInfrastructure() throws -> AVPictureInPictureController {
         if let existing = controller, canReuseInfrastructure {
             verboseLog("复用基础设施 · \(stateSummary) coexistenceInstalled=\(coexistence?.isSupported == true)")
-            if useCoexistenceProtection, let coexistence {
+            if let coexistence {
                 coexistence.prepare()
                 if !coexistence.isSupported, coexistenceFallback != .keepAlive {
                     onLog?("画中画共存保护不可用，按设置\(coexistenceFallback.title)")
@@ -325,25 +322,21 @@ final class PictureInPictureKeepAlive: NSObject, KeepAliveStrategy {
         controller = pipController
         verboseLog("controller 已创建 · \(stateSummary) hostFrame=\(host.frame)")
 
-        if useCoexistenceProtection {
-            let protection = PiPCoexistenceProtection(controller: pipController)
-            protection.verboseLogging = verboseLogging
-            coexistence = protection
-            // 与上游顺序一致：先准备共存 provider，再写控件样式。
-            protection.prepare()
-            verboseLog("共存保护准备完成 · installed=\(protection.isSupported) \(stateSummary)")
-
-            // 共存保护装不上：按用户选的兜底方案处理。
-            // `.keepAlive` 时继续启动（可能挤掉其它 App 的 PiP），其余情况报错交给协调器。
-            if !protection.isSupported, coexistenceFallback != .keepAlive {
-                onLog?("画中画共存保护不可用，按设置\(coexistenceFallback.title)")
-                destroyInfrastructure()
-                throw KeepAliveError.coexistenceUnavailable(name)
-            }
-        } else {
-            onLog?("画中画共存保护已关闭（诊断模式）")
-        }
+        let protection = PiPCoexistenceProtection(controller: pipController)
+        protection.verboseLogging = verboseLogging
+        coexistence = protection
+        // 与上游顺序一致：先准备共存 provider，再写控件样式。
+        protection.prepare()
+        verboseLog("共存保护准备完成 · installed=\(protection.isSupported) \(stateSummary)")
         configureHiddenControls(for: pipController)
+
+        // 共存保护装不上：按用户选的兜底方案处理。
+        // `.keepAlive` 时继续启动（可能挤掉其它 App 的 PiP），其余情况报错交给协调器。
+        if !protection.isSupported, coexistenceFallback != .keepAlive {
+            onLog?("画中画共存保护不可用，按设置\(coexistenceFallback.title)")
+            destroyInfrastructure()
+            throw KeepAliveError.coexistenceUnavailable(name)
+        }
 
         observeReadiness(for: pipController)
         return pipController
@@ -695,9 +688,7 @@ extension PictureInPictureKeepAlive: @preconcurrency AVPictureInPictureControlle
 
         isStoppingSelf = false
         // 启动成功后再延迟提交共存类型，避免与其他 PiP 争抢。
-        if useCoexistenceProtection {
-            coexistence?.schedulePostStartUpdate(for: controller)
-        }
+        coexistence?.schedulePostStartUpdate(for: controller)
     }
 
     func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) {
