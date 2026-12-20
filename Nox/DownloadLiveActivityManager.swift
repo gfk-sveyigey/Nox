@@ -207,6 +207,31 @@ final class DownloadLiveActivityManager: ObservableObject {
         }
     }
 
+    /// Sends one alerting ActivityKit update to test the system's prominent presentation.
+    func triggerIslandAlertForTesting() {
+        guard let activity, activity.activityState == .active else {
+            logDiagnostic("alert test skipped · no active Live Activity")
+            return
+        }
+
+        let state = isTestingLiveActivity ? makeTestState() : activity.content.state
+        let content = ActivityContent(
+            state: state,
+            staleDate: Date().addingTimeInterval(Self.staleInterval),
+            relevanceScore: 100
+        )
+        let alert = AlertConfiguration(
+            title: "Nox",
+            body: "测试实时活动提示更新",
+            sound: .default
+        )
+        logDiagnostic("alert update requested · id=\(activity.id)")
+        Task { @MainActor [weak self] in
+            await activity.update(content, alertConfiguration: alert)
+            self?.logDiagnostic("alert update submitted · id=\(activity.id)")
+        }
+    }
+
     /// Settings diagnostic action: create a test activity and keep sending changing content.
     func toggleTestActivity() {
         if isTestingLiveActivity {

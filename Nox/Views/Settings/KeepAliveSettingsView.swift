@@ -88,6 +88,13 @@ struct KeepAliveSettingsView: View {
                     )
                 }
 
+                Button {
+                    liveActivity.triggerIslandAlertForTesting()
+                } label: {
+                    Label(L("触发灵动岛提示更新"), systemImage: "bell.badge")
+                }
+                .disabled(!liveActivity.isTestingLiveActivity)
+
                 VideoPiPTestPreview(controller: videoPiPTest)
                     .frame(height: 120)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
@@ -120,7 +127,7 @@ struct KeepAliveSettingsView: View {
             } header: {
                 Text(L("诊断测试"))
             } footer: {
-                Text(L("实时活动测试会创建并每秒更新一条独立测试活动；视频画中画使用本地循环视频和标准 AVPlayer PiP。测试结束后再次点击对应按钮停止。"))
+                Text(L("实时活动测试会创建并每秒更新一条独立测试活动；「触发灵动岛提示更新」会发送一次系统提示，可能播放提示音并展开实时活动。视频画中画使用本地循环视频和标准 AVPlayer PiP。测试结束后再次点击对应按钮停止。"))
             }
 
             // 系统下载和仅前台下载都没有额外保活，持续处理则由系统
