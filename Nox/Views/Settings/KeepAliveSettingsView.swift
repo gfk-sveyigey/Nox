@@ -66,6 +66,7 @@ struct KeepAliveSettingsView: View {
                     Text(appState.keepAliveMode.detail)
                     if appState.keepAliveMode == .pictureInPicture {
                         Text(L("拖动到最左即最小：窗口高 0.1pt，视觉隐藏、不影响操作；越往右窗口越大。"))
+                        Text(L("使用画中画保活时，实时活动可能不会显示在灵动岛上。遇到这种情况，请在其他 App 中启动一个画中画窗口，再查看灵动岛。"))
                     }
                 }
             }
