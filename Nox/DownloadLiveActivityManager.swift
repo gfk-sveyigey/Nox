@@ -12,7 +12,7 @@ import NoxState
 /// 与保活方式解耦：系统下载、仅前台、静音音频、画中画都使用这里创建的活动；
 /// 持续处理默认由系统展示自己的活动；用户可在后台下载设置中允许同时显示自定义活动。
 @MainActor
-final class DownloadLiveActivityManager {
+final class DownloadLiveActivityManager: ObservableObject {
     private let appState: AppState
     private let downloadManager: DownloadManager
 
@@ -28,6 +28,9 @@ final class DownloadLiveActivityManager {
     private var cleanupTask: Task<Void, Never>?
     private var cleaningIDs = Set<String>()
     private var startupTask: Task<Void, Never>?
+    private var liveActivityTestTask: Task<Void, Never>?
+    @Published private(set) var isTestingLiveActivity = false
+    private var liveActivityTestProgress = 0.35
     private var didLogBackgroundCreationDeferral = false
     /// 进度定时器每秒刷新一次；Live Activity 合并到约 1 秒一次，
     /// 既不会错过保活方式的进度变化，也不会因过密更新被系统节流。
@@ -163,7 +166,7 @@ final class DownloadLiveActivityManager {
             self.delayedPiPUpdateTask = nil
 
             guard trigger != .afterBackground || UIApplication.shared.applicationState == .background,
-                  self.appState.customLiveActivityEnabled,
+                  (self.isTestingLiveActivity || self.appState.customLiveActivityEnabled),
                   self.downloadManager.activeKeepAliveMode == .pictureInPicture,
                   self.downloadManager.isPictureInPictureDisplaying,
                   let activity = self.activity, activity.id == activityID,
@@ -204,22 +207,50 @@ final class DownloadLiveActivityManager {
         }
     }
 
+    /// Settings diagnostic action: create a test activity and keep sending changing content.
+    func toggleTestActivity() {
+        if isTestingLiveActivity {
+            isTestingLiveActivity = false
+            liveActivityTestTask?.cancel()
+            liveActivityTestTask = nil
+            logDiagnostic("manual test activity stopped")
+            refresh(force: true)
+            return
+        }
+
+        isTestingLiveActivity = true
+        liveActivityTestProgress = 0.35
+        logDiagnostic("manual test activity started")
+        refresh(force: true)
+        liveActivityTestTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled, let self, self.isTestingLiveActivity else { return }
+                guard UIApplication.shared.applicationState != .background else { continue }
+                self.liveActivityTestProgress += 0.04
+                if self.liveActivityTestProgress > 0.95 { self.liveActivityTestProgress = 0.08 }
+                self.refresh(force: true)
+            }
+        }
+    }
+
     private func refresh(force: Bool) {
         reconcileExistingActivityIfNeeded()
 
-        guard appState.customLiveActivityEnabled else {
+        guard isTestingLiveActivity || appState.customLiveActivityEnabled else {
             endActivity(using: lastState, reason: "disabled")
             return
         }
 
-        guard let state = makeState() else {
+        guard let state = isTestingLiveActivity ? makeTestState() : makeState() else {
             endActivity(using: lastState, reason: "no active downloads")
             return
         }
 
         // 持续处理时默认让位给系统活动；只有用户开启低优先级的并显开关才叠加。
         // 如果系统任务启动失败（activeMode 仍是 .off），仍显示自定义活动。
-        guard downloadManager.activeKeepAliveMode != .continuedProcessing
+        guard isTestingLiveActivity
+                || downloadManager.activeKeepAliveMode != .continuedProcessing
                 || appState.customLiveActivityDuringContinuedProcessing else {
             endActivity(using: state, reason: "yield to continued processing")
             return
@@ -319,6 +350,16 @@ final class DownloadLiveActivityManager {
         }
     }
 
+    private func makeTestState() -> DownloadActivityAttributes.ContentState {
+        DownloadActivityAttributes.ContentState(
+            progress: liveActivityTestProgress,
+            activeCount: 1,
+            downloadingCount: 1,
+            bytesPerSecond: 3_145_728,
+            currentTitle: L("实时活动测试")
+        )
+    }
+
     private func makeState() -> DownloadActivityAttributes.ContentState? {
         let active = appState.downloads.filter {
             $0.status == .queued || $0.status == .downloading
@@ -365,7 +406,10 @@ final class DownloadLiveActivityManager {
     }
 
     private func startActivity(with state: DownloadActivityAttributes.ContentState) {
-        guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+            LogStore.shared.warning("[activity] start skipped · Live Activities are disabled")
+            return
+        }
         guard startupTask == nil else { return }
 
         // 先等旧活动清理完再请求新活动；等的时候 App 可能已经进入后台，
@@ -378,9 +422,10 @@ final class DownloadLiveActivityManager {
             guard self.activity == nil,
                   self.canRequestActivity,
                   self.appState.customLiveActivityEnabled,
-                  (self.downloadManager.activeKeepAliveMode != .continuedProcessing
+                  (self.isTestingLiveActivity
+                    || self.downloadManager.activeKeepAliveMode != .continuedProcessing
                     || self.appState.customLiveActivityDuringContinuedProcessing),
-                  let latest = self.makeState() else { return }
+                  let latest = self.isTestingLiveActivity ? self.makeTestState() : self.makeState() else { return }
             self.requestActivity(with: latest)
         }
     }

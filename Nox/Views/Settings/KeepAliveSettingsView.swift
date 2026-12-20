@@ -11,9 +11,17 @@ struct KeepAliveSettingsView: View {
     @EnvironmentObject var appState: AppState
     @ObservedObject var localization = LocalizationManager.shared
     @ObservedObject var manager: DownloadManager
+    @ObservedObject var liveActivity: DownloadLiveActivityManager
+    @ObservedObject var videoPiPTest: VideoPiPTestController
 
-    init(manager: DownloadManager) {
+    init(
+        manager: DownloadManager,
+        liveActivity: DownloadLiveActivityManager,
+        videoPiPTest: VideoPiPTestController
+    ) {
         _manager = ObservedObject(wrappedValue: manager)
+        _liveActivity = ObservedObject(wrappedValue: liveActivity)
+        _videoPiPTest = ObservedObject(wrappedValue: videoPiPTest)
     }
 
     var body: some View {
@@ -68,6 +76,51 @@ struct KeepAliveSettingsView: View {
                         Text(L("拖动到最左即最小：窗口高 0.1pt，视觉隐藏、不影响操作；越往右窗口越大。"))
                     }
                 }
+            }
+
+            Section {
+                Button {
+                    liveActivity.toggleTestActivity()
+                } label: {
+                    Label(
+                        L(liveActivity.isTestingLiveActivity ? "停止实时活动测试" : "开始实时活动测试"),
+                        systemImage: liveActivity.isTestingLiveActivity ? "stop.circle" : "dot.radiowaves.left.and.right"
+                    )
+                }
+
+                VideoPiPTestPreview(controller: videoPiPTest)
+                    .frame(height: 120)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .accessibilityLabel(L("视频画中画测试预览"))
+
+                Button {
+                    if videoPiPTest.isPictureInPictureActive || videoPiPTest.isPictureInPictureStarting {
+                        videoPiPTest.stop()
+                    } else {
+                        videoPiPTest.start()
+                    }
+                } label: {
+                    Label(
+                        L(videoPiPTest.isPictureInPictureStarting
+                            ? "正在启动视频画中画…"
+                            : videoPiPTest.isPictureInPictureActive
+                                ? "停止视频画中画"
+                                : "启动视频画中画"),
+                        systemImage: videoPiPTest.isPictureInPictureActive || videoPiPTest.isPictureInPictureStarting
+                            ? "pip.exit"
+                            : "pip.enter"
+                    )
+                }
+
+                if !videoPiPTest.statusMessage.isEmpty {
+                    Text(videoPiPTest.statusMessage)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            } header: {
+                Text(L("诊断测试"))
+            } footer: {
+                Text(L("实时活动测试会创建并每秒更新一条独立测试活动；视频画中画使用本地循环视频和标准 AVPlayer PiP。测试结束后再次点击对应按钮停止。"))
             }
 
             // 系统下载和仅前台下载都没有额外保活，持续处理则由系统

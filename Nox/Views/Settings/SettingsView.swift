@@ -73,7 +73,11 @@ struct SettingsView: View {
                 systemImage: "play.circle",
                 iconColor: .green
             ) {
-                KeepAliveSettingsView(manager: manager)
+                KeepAliveSettingsView(
+                    manager: manager,
+                    liveActivity: AppServices.shared.liveActivity,
+                    videoPiPTest: AppServices.shared.videoPiPTest
+                )
             }
 
 
