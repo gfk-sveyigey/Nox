@@ -53,7 +53,6 @@ struct ContentView: View {
         .environmentObject(appState)
         .environmentObject(pluginImport)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        #if DEBUG
         .overlay(alignment: .top) {
             TabAnimationDiagnostics(
                 status: browserParseStatus,
@@ -64,7 +63,6 @@ struct ContentView: View {
             .allowsHitTesting(false)
             .zIndex(10_000)
         }
-        #endif
         .overlay {
             if !startupFinished {
                 StartupView()
@@ -382,7 +380,6 @@ private struct TabAnimationDiagnostics: View {
         .accessibilityElement(children: .combine)
     }
 }
-#endif
 
 /// Keep the parse action's Tab identity stable while animating its changing symbol.
 @available(iOS 26.0, *)
