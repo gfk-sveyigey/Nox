@@ -134,7 +134,8 @@ Nox.register({
         return field ? field.textContent.trim() : '';
       })()
     `);
-    const title = String(catalogTitle || '').trim() || await ctx.page.title();
+    const rawNumber = String(catalogTitle || '').trim() || await ctx.page.title();
+    const title = rawNumber.trim().replace(/\s+/g, '-').toUpperCase();
     return { title: title, variants: variants };
   }
 });
