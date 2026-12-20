@@ -29,6 +29,7 @@ struct ContentView: View {
     @State private var startupFinished = false
     @State private var didPrepareStartup = false
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init() {
         let services = AppServices.shared
@@ -53,18 +54,6 @@ struct ContentView: View {
         .environmentObject(appState)
         .environmentObject(pluginImport)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .overlay(alignment: .top) {
-            if #available(iOS 18.0, *) {
-                TabAnimationDiagnostics(
-                    status: browserParseStatus,
-                    symbolName: contextActionImage,
-                    isBreathing: selectedTab == 0 && browserParseStatus == .parsing
-                )
-                .padding(.top, 64)
-                .allowsHitTesting(false)
-                .zIndex(10_000)
-            }
-        }
         .overlay {
             if !startupFinished {
                 StartupView()
@@ -266,7 +255,11 @@ struct ContentView: View {
                     }
                 }
             }
-            .background(ParseTabAvailability(isEnabled: true) { activateContextAction() })
+            .background(ParseTabAvailability(
+                isEnabled: true,
+                symbolName: contextActionImage,
+                isBreathing: selectedTab == 0 && browserParseStatus == .parsing && !reduceMotion
+            ) { activateContextAction() })
         } else {
             TabView(selection: tabSelection) {
                 browser.tabItem { Label(L("浏览"), systemImage: "safari") }.tag(0)
@@ -280,7 +273,11 @@ struct ContentView: View {
                     }
                     .tag(3)
             }
-            .background(ParseTabAvailability(isEnabled: true) { activateContextAction() })
+            .background(ParseTabAvailability(
+                isEnabled: true,
+                symbolName: contextActionImage,
+                isBreathing: selectedTab == 0 && browserParseStatus == .parsing && !reduceMotion
+            ) { activateContextAction() })
         }
     }
 
@@ -338,51 +335,6 @@ private struct NativeBrowserTabMinimization: ViewModifier {
     }
 }
 
-/// Temporary on-device probe: compares a native Tab label's Breathe effect with
-/// the same SF Symbol rendered in an ordinary SwiftUI overlay.
-@available(iOS 18.0, *)
-private struct TabAnimationDiagnostics: View {
-    let status: VideoBrowserView.BrowserParseStatus
-    let symbolName: String
-    let isBreathing: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    private var statusName: String {
-        switch status {
-        case .idle: return "idle"
-        case .parsing: return "parsing"
-        case .success: return "success"
-        case .empty: return "empty"
-        case .failure: return "failure"
-        }
-    }
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: symbolName)
-                .contentTransition(.symbolEffect(.replace))
-                .symbolEffect(.breathe, isActive: isBreathing && !reduceMotion)
-                .font(.system(size: 20, weight: .semibold))
-                .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: symbolName)
-            VStack(alignment: .leading, spacing: 3) {
-                Text("TAB ANIMATION CHECK")
-                    .font(.system(size: 10, weight: .bold, design: .monospaced))
-                Text("Tab: \(statusName) · \(symbolName)")
-                Text("Overlay: breathe \(isBreathing ? "ON" : "OFF") · Reduce Motion \(reduceMotion ? "ON" : "OFF")")
-            }
-            .font(.system(size: 10, design: .monospaced))
-            .multilineTextAlignment(.leading)
-        }
-        .padding(.horizontal, 13)
-        .padding(.vertical, 10)
-        .background(Color.black.opacity(0.88), in: RoundedRectangle(cornerRadius: 12))
-        .foregroundStyle(.white)
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.orange, lineWidth: 2))
-        .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
-        .accessibilityElement(children: .combine)
-    }
-}
-
 /// Keep the parse action's Tab identity stable while animating its changing symbol.
 @available(iOS 26.0, *)
 private struct ContextActionSymbol: View {
@@ -403,13 +355,17 @@ private struct ContextActionSymbol: View {
     }
 }
 
-/// Keep action-tab interception and availability in UIKit while SwiftUI owns its label.
+/// Bridge parse interception and live SF Symbol effects to the UIKit tab bar.
 private struct ParseTabAvailability: UIViewControllerRepresentable {
     let isEnabled: Bool
+    let symbolName: String
+    let isBreathing: Bool
     let onParse: () -> Void
     func makeUIViewController(context: Context) -> Controller { Controller() }
     func updateUIViewController(_ controller: Controller, context: Context) {
         controller.actionEnabled = isEnabled
+        controller.symbolName = symbolName
+        controller.isBreathing = isBreathing
         controller.onParse = onParse
         controller.updateItem()
         DispatchQueue.main.async { controller.updateItem() }
@@ -419,7 +375,12 @@ private struct ParseTabAvailability: UIViewControllerRepresentable {
     }
     final class Controller: UIViewController, UITabBarControllerDelegate {
         var actionEnabled = false
+        var symbolName = "waveform.slash"
+        var isBreathing = false
         var onParse: (() -> Void)?
+        private var appliedSymbolName: String?
+        private var appliedBreathing = false
+        private weak var breathingImageView: UIImageView?
         private weak var observedTabs: UITabBarController?
         private weak var originalDelegate: UITabBarControllerDelegate?
         func restoreDelegate() {
@@ -478,9 +439,69 @@ private struct ParseTabAvailability: UIViewControllerRepresentable {
                 tabs.delegate = self
             }
             guard items.count == 4 else { return }
-            items[3].isEnabled = actionEnabled
-            items[3].setTitleTextAttributes([.foregroundColor: UIColor.secondaryLabel], for: .normal)
-            items[3].setTitleTextAttributes([.foregroundColor: UIColor.tertiaryLabel], for: .disabled)
+            let actionItem = items[3]
+            actionItem.isEnabled = actionEnabled
+            actionItem.setTitleTextAttributes([.foregroundColor: UIColor.secondaryLabel], for: .normal)
+            actionItem.setTitleTextAttributes([.foregroundColor: UIColor.tertiaryLabel], for: .disabled)
+            updateActionSymbol(actionItem, in: tabs.tabBar)
+        }
+
+        private func updateActionSymbol(_ item: UITabBarItem, in tabBar: UITabBar) {
+            let symbolChanged = appliedSymbolName != symbolName
+            if symbolChanged {
+                let oldName = appliedSymbolName
+                let image = UIImage(systemName: symbolName)?.withRenderingMode(.alwaysTemplate)
+                item.image = image
+                item.selectedImage = image
+                appliedSymbolName = symbolName
+
+                DispatchQueue.main.async { [weak self, weak tabBar, weak item] in
+                    guard let self, let tabBar, let item,
+                          let imageView = self.actionImageView(in: tabBar, item: item) else { return }
+                    if #available(iOS 18.0, *), let oldName,
+                       let oldImage = UIImage(systemName: oldName)?.withRenderingMode(.alwaysTemplate),
+                       let newImage = UIImage(systemName: self.symbolName)?.withRenderingMode(.alwaysTemplate) {
+                        imageView.image = oldImage
+                        imageView.setSymbolImage(newImage, contentTransition: .replace)
+                    }
+                    self.updateBreathing(in: imageView)
+                }
+            } else if let imageView = actionImageView(in: tabBar, item: item) {
+                updateBreathing(in: imageView)
+            }
+        }
+
+        private func updateBreathing(in imageView: UIImageView) {
+            guard #available(iOS 18.0, *) else { return }
+            if breathingImageView !== imageView {
+                breathingImageView?.removeSymbolEffect(ofType: BreatheSymbolEffect.self)
+                breathingImageView = imageView
+                appliedBreathing = false
+            }
+            guard appliedBreathing != isBreathing else { return }
+            if isBreathing {
+                imageView.addSymbolEffect(.breathe)
+                breathingImageView = imageView
+            } else {
+                imageView.removeSymbolEffect(ofType: BreatheSymbolEffect.self)
+                breathingImageView = nil
+            }
+            appliedBreathing = isBreathing
+        }
+
+        private func actionImageView(in tabBar: UITabBar, item: UITabBarItem) -> UIImageView? {
+            func descendants(of view: UIView) -> [UIView] {
+                view.subviews.flatMap { [$0] + descendants(of: $0) }
+            }
+
+            let buttons = tabBar.subviews
+                .compactMap { $0 as? UIControl }
+                .sorted { $0.convert($0.bounds, to: tabBar).midX < $1.convert($1.bounds, to: tabBar).midX }
+            let button = buttons.first(where: { $0.accessibilityLabel == item.title }) ?? buttons.last
+            guard let button else { return nil }
+            return descendants(of: button)
+                .compactMap { $0 as? UIImageView }
+                .first(where: { $0.image != nil })
         }
     }
 }
