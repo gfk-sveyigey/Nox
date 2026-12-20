@@ -20,70 +20,39 @@ struct DownloadLiveActivityWidget: Widget {
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    DownloadActivityMark(size: 30)
-                        .padding(.leading, 2)
+                    DownloadActivityMark(size: 25)
+                        .padding(.leading, 8)
+                        .padding(.top, 4)
                 }
 
                 DynamicIslandExpandedRegion(.trailing) {
-                    VStack(alignment: .trailing, spacing: 1) {
-                        Text(percentText(context.state.progress))
-                            .font(.system(size: 20, weight: .bold, design: .rounded))
-                            .monospacedDigit()
-                        if context.isStale {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .font(.caption2)
-                                .foregroundStyle(.orange)
-                        }
-                    }
-                    .padding(.trailing, 2)
+                    DownloadPercentage(progress: context.state.progress, font: .title3)
+                        .padding(.trailing, 8)
+                        .padding(.top, 4)
                 }
 
-                // 展开态的底部区域会一直铺到灵动岛的圆角边缘。
-                // 这里保留水平 / 底部内边距，避免进度条和速度文字压到圆角外。
                 DynamicIslandExpandedRegion(.bottom) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ProgressView(value: context.state.progress)
-                            .tint(activityAccent)
-
-                        HStack(spacing: 6) {
-                            Text(context.state.currentTitle)
-                                .font(.caption)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                                .layoutPriority(1)
-                                .foregroundStyle(.secondary)
-
-                            Spacer(minLength: 4)
-
-                            if context.state.bytesPerSecond > 1 {
-                                Text(speedText(context.state.bytesPerSecond))
-                                    .font(.caption2.weight(.medium))
-                                    .monospacedDigit()
-                                    .fixedSize(horizontal: true, vertical: false)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 6)
-                    .padding(.top, 2)
-                    .padding(.bottom, 2)
+                    DownloadActivitySummary(state: context.state, isStale: context.isStale)
+                        // Keep the title and track inside the curved bottom corners.
+                        .padding(.horizontal, 16)
+                        .padding(.top, 5)
+                        .padding(.bottom, 10)
                 }
             } compactLeading: {
-                Image(systemName: "arrow.down.circle.fill")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(activityAccent)
+                DownloadActivityMark(size: 17)
             } compactTrailing: {
-                Text(percentText(context.state.progress))
-                    .font(.system(size: 13, weight: .semibold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(.white)
-                    .frame(minWidth: 34)
+                if context.isStale {
+                    Image(systemName: "exclamationmark.circle")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.orange)
+                        .accessibilityLabel("Update delayed")
+                } else {
+                    DownloadPercentage(progress: context.state.progress, font: .footnote)
+                }
             } minimal: {
-                Image(systemName: "arrow.down.circle.fill")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(activityAccent)
+                // iOS uses this same presentation for attached and detached activities.
+                DownloadActivityBadge(progress: context.state.progress, isStale: context.isStale)
             }
-            .keylineTint(activityAccent)
             .widgetURL(DownloadActivityLink.url)
         }
     }
@@ -94,59 +63,103 @@ private struct DownloadLiveActivityLockScreenView: View {
     let isStale: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
-                DownloadActivityMark(size: 32)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text("Nox")
-                            .font(.headline.weight(.semibold))
-                        if isStale {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .font(.caption2)
-                                .foregroundStyle(.orange)
-                        }
-                    }
-
-                    Text(state.currentTitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 8) {
+                DownloadActivityMark(size: 26)
+                Text("Nox")
+                    .font(.headline)
+                    .foregroundStyle(.white)
                 Spacer(minLength: 8)
-
-                Text(percentText(state.progress))
-                    .font(.system(.title2, design: .rounded).weight(.bold))
-                    .monospacedDigit()
+                DownloadPercentage(progress: state.progress, font: .title2)
             }
-
-            ProgressView(value: state.progress)
-                .tint(activityAccent)
-
-            HStack(spacing: 6) {
-                Image(systemName: "arrow.down.circle")
-                Text("\(state.activeCount)")
-                    .monospacedDigit()
-                if state.downloadingCount > 0 {
-                    Text("·")
-                    Image(systemName: "bolt.horizontal.circle")
-                    Text("\(state.downloadingCount)")
-                        .monospacedDigit()
-                }
-
-                Spacer(minLength: 8)
-
-                if state.bytesPerSecond > 1 {
-                    Text(speedText(state.bytesPerSecond))
-                        .monospacedDigit()
-                }
-            }
-            .font(.caption2.weight(.medium))
-            .foregroundStyle(.secondary)
+            DownloadActivitySummary(state: state, isStale: isStale)
         }
         .padding(16)
+    }
+}
+
+private struct DownloadActivitySummary: View {
+    let state: DownloadActivityAttributes.ContentState
+    let isStale: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(state.currentTitle)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .truncationMode(.middle)
+
+            ProgressView(value: state.progress)
+                .progressViewStyle(.linear)
+                .tint(isStale ? .gray : activityAccent)
+                .accessibilityHidden(true)
+
+            HStack(spacing: 8) {
+                Label {
+                    Text(state.activeCount, format: .number)
+                } icon: {
+                    Image(systemName: "tray.and.arrow.down")
+                }
+                .accessibilityLabel("Active tasks: \(state.activeCount)")
+
+                Spacer(minLength: 6)
+
+                if isStale {
+                    Label("Update delayed", systemImage: "exclamationmark.circle")
+                        .foregroundStyle(.orange)
+                } else if state.bytesPerSecond > 1 {
+                    Text(speedText(state.bytesPerSecond))
+                } else if state.downloadingCount == 0 {
+                    Label("Queued", systemImage: "clock")
+                }
+            }
+            .font(.caption)
+            .monospacedDigit()
+            .foregroundStyle(.white.opacity(0.76))
+            .lineLimit(1)
+        }
+    }
+}
+
+private struct DownloadPercentage: View {
+    let progress: Double
+    let font: Font
+
+    var body: some View {
+        Text(percentText(progress))
+            .font(font.weight(.semibold))
+            .monospacedDigit()
+            .foregroundStyle(.white)
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+    }
+}
+
+private struct DownloadActivityBadge: View {
+    let progress: Double
+    let isStale: Bool
+
+    var body: some View {
+        ZStack {
+            Circle().strokeBorder(.white.opacity(0.26), lineWidth: 1.5)
+            if !isStale {
+                Circle()
+                    .trim(from: 0, to: CGFloat(progress))
+                    .stroke(activityAccent, style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                    .padding(0.75)
+                DownloadActivityMark(size: 13)
+            } else {
+                Image(systemName: "exclamationmark")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(.orange)
+            }
+        }
+        .frame(width: 21, height: 21)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Nox")
+        .accessibilityValue(isStale ? Text("Update delayed") : Text(percentText(progress)))
     }
 }
 
@@ -154,15 +167,12 @@ private struct DownloadActivityMark: View {
     let size: CGFloat
 
     var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: size * 0.3, style: .continuous)
-                .fill(activityAccent.opacity(0.18))
-
-            Image(systemName: "arrow.down")
-                .font(.system(size: size * 0.42, weight: .bold))
-                .foregroundStyle(activityAccent)
-        }
-        .frame(width: size, height: size)
+        Image("LiveActivityNoxMark")
+            .resizable()
+            .scaledToFit()
+            .frame(width: size, height: size)
+            .clipShape(RoundedRectangle(cornerRadius: size * 0.23, style: .continuous))
+            .accessibilityHidden(true)
     }
 }
 
