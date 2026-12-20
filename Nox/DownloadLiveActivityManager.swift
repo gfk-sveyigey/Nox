@@ -19,6 +19,7 @@ final class DownloadLiveActivityManager {
     private var cancellables = Set<AnyCancellable>()
     private var activity: Activity<DownloadActivityAttributes>?
     private var activityStateTask: Task<Void, Never>?
+    private var delayedPiPUpdateTask: Task<Void, Never>?
     private var lastState: DownloadActivityAttributes.ContentState?
     private var lastUpdateAt = Date.distantPast
     private var lastDiagnosticAt = Date.distantPast
@@ -38,6 +39,16 @@ final class DownloadLiveActivityManager {
     /// 「锁屏有、灵动岛没有」的残留。
     private static let maximumActivityAge: TimeInterval = 8 * 3600 - 300
 
+    private enum PiPUpdateTrigger: String {
+        case afterCreation = "post-PiP delayed update"
+        case afterBackground = "background delayed update"
+
+        var delay: Duration {
+            // 共存保护在 PiP didStart 约 1 秒后提交；创建后的更新稍晚一点发出。
+            self == .afterCreation ? .milliseconds(1250) : .seconds(1)
+        }
+    }
+
     init(appState: AppState, downloadManager: DownloadManager) {
         self.appState = appState
         self.downloadManager = downloadManager
@@ -47,6 +58,7 @@ final class DownloadLiveActivityManager {
 
     deinit {
         activityStateTask?.cancel()
+        delayedPiPUpdateTask?.cancel()
     }
 
     private func bind() {
@@ -117,6 +129,40 @@ final class DownloadLiveActivityManager {
             logDiagnostic("lifecycle \(event) · \(activitySummary(activity))")
         }
         refresh(force: true)
+        if event == "didEnterBackground" {
+            scheduleDelayedPiPUpdate(.afterBackground)
+        }
+    }
+
+    private func scheduleDelayedPiPUpdate(_ trigger: PiPUpdateTrigger) {
+        guard downloadManager.activeKeepAliveMode == .pictureInPicture,
+              downloadManager.isPictureInPictureDisplaying,
+              let activityID = activity?.id else { return }
+
+        // 若刚创建活动就退到后台，只保留后台那次更新，避免两次强制刷新挤在一起。
+        cancelDelayedPiPUpdate()
+        delayedPiPUpdateTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: trigger.delay)
+            guard !Task.isCancelled, let self else { return }
+            self.delayedPiPUpdateTask = nil
+
+            guard trigger != .afterBackground || UIApplication.shared.applicationState == .background,
+                  self.appState.customLiveActivityEnabled,
+                  self.downloadManager.activeKeepAliveMode == .pictureInPicture,
+                  self.downloadManager.isPictureInPictureDisplaying,
+                  let activity = self.activity, activity.id == activityID,
+                  self.isUsable(activity), let state = self.makeState() else { return }
+
+            let configuredHeight = self.appState.pipWindowHeight
+            let height = configuredHeight < 1 ? NoxDefaults.minimizedPiPWindowHeight : configuredHeight
+            self.logDiagnostic("\(trigger.rawValue) · id=\(activityID) pipHeight=\(height)pt")
+            self.updateActivity(with: state, force: true)
+        }
+    }
+
+    private func cancelDelayedPiPUpdate() {
+        delayedPiPUpdateTask?.cancel()
+        delayedPiPUpdateTask = nil
     }
 
     private func logDiagnostic(_ message: @autoclosure () -> String) {
@@ -198,6 +244,7 @@ final class DownloadLiveActivityManager {
                 logDiagnostic("detached · listed=\(stillExists) · \(activitySummary(current))")
                 activityStateTask?.cancel()
                 activityStateTask = nil
+                cancelDelayedPiPUpdate()
                 activity = nil
                 lastState = nil
                 lastUpdateAt = .distantPast
@@ -342,6 +389,7 @@ final class DownloadLiveActivityManager {
             LogStore.shared.info(
                 "[activity] started · app=\(UIApplication.shared.applicationState.rawValue)"
             )
+            scheduleDelayedPiPUpdate(.afterCreation)
         } catch {
             LogStore.shared.warning(
                 "[activity] start failed · \(error.localizedDescription)"
@@ -389,6 +437,7 @@ final class DownloadLiveActivityManager {
         logDiagnostic("end requested · reason=\(reason) · \(activitySummary(activity))")
         activityStateTask?.cancel()
         activityStateTask = nil
+        cancelDelayedPiPUpdate()
         self.activity = nil
         lastState = nil
         lastUpdateAt = .distantPast
