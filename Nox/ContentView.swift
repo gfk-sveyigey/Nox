@@ -54,17 +54,15 @@ struct ContentView: View {
         .environmentObject(pluginImport)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         #if DEBUG
-        .overlay(alignment: .topTrailing) {
-            if selectedTab == 0 {
-                TabAnimationDiagnostics(
-                    status: browserParseStatus,
-                    symbolName: contextActionImage,
-                    isBreathing: browserParseStatus == .parsing
-                )
-                .padding(.top, 8)
-                .padding(.trailing, 8)
-                .allowsHitTesting(false)
-            }
+        .overlay(alignment: .top) {
+            TabAnimationDiagnostics(
+                status: browserParseStatus,
+                symbolName: contextActionImage,
+                isBreathing: selectedTab == 0 && browserParseStatus == .parsing
+            )
+            .padding(.top, 64)
+            .allowsHitTesting(false)
+            .zIndex(10_000)
         }
         #endif
         .overlay {
@@ -360,22 +358,27 @@ private struct TabAnimationDiagnostics: View {
     }
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 10) {
             Image(systemName: symbolName)
                 .contentTransition(.symbolEffect(.replace))
                 .symbolEffect(.breathe, isActive: isBreathing && !reduceMotion)
-                .font(.system(size: 18))
+                .font(.system(size: 20, weight: .semibold))
                 .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: symbolName)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("TAB ANIMATION DIAGNOSTICS · DEBUG")
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
                 Text("Tab: \(statusName) · \(symbolName)")
                 Text("Overlay: breathe \(isBreathing ? "ON" : "OFF") · Reduce Motion \(reduceMotion ? "ON" : "OFF")")
             }
             .font(.system(size: 10, design: .monospaced))
+            .multilineTextAlignment(.leading)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(.regularMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(.secondary.opacity(0.25)))
+        .padding(.horizontal, 13)
+        .padding(.vertical, 10)
+        .background(Color.black.opacity(0.88), in: RoundedRectangle(cornerRadius: 12))
+        .foregroundStyle(.white)
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.orange, lineWidth: 2))
+        .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
         .accessibilityElement(children: .combine)
     }
 }
