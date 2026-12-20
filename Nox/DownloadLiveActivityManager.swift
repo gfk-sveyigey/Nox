@@ -18,6 +18,7 @@ final class DownloadLiveActivityManager {
 
     private var cancellables = Set<AnyCancellable>()
     private var activity: Activity<DownloadActivityAttributes>?
+    private var activityStateTask: Task<Void, Never>?
     private var lastState: DownloadActivityAttributes.ContentState?
     private var lastUpdateAt = Date.distantPast
     private var lastDiagnosticAt = Date.distantPast
@@ -42,6 +43,10 @@ final class DownloadLiveActivityManager {
         self.downloadManager = downloadManager
         bind()
         refresh(force: true)
+    }
+
+    deinit {
+        activityStateTask?.cancel()
     }
 
     private func bind() {
@@ -72,7 +77,7 @@ final class DownloadLiveActivityManager {
         NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
-                Task { @MainActor in self?.refresh(force: true) }
+                Task { @MainActor in self?.refreshForLifecycle("didBecomeActive") }
             }
             .store(in: &cancellables)
 
@@ -80,8 +85,10 @@ final class DownloadLiveActivityManager {
         NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)
             .merge(with: NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification))
             .receive(on: RunLoop.main)
-            .sink { [weak self] _ in
-                Task { @MainActor in self?.refresh(force: true) }
+            .sink { [weak self] notification in
+                let event = notification.name == UIApplication.didEnterBackgroundNotification
+                    ? "didEnterBackground" : "willResignActive"
+                Task { @MainActor in self?.refreshForLifecycle(event) }
             }
             .store(in: &cancellables)
 
@@ -102,16 +109,46 @@ final class DownloadLiveActivityManager {
             .store(in: &cancellables)
     }
 
+    private func refreshForLifecycle(_ event: String) {
+        if let activity {
+            logDiagnostic("lifecycle \(event) · \(activitySummary(activity))")
+        }
+        refresh(force: true)
+    }
+
+    private func logDiagnostic(_ message: @autoclosure () -> String) {
+        guard appState.verboseLogging else { return }
+        LogStore.shared.info("[activity.diag] \(message()) · app=\(UIApplication.shared.applicationState.rawValue) keepAlive=\(downloadManager.activeKeepAliveMode.rawValue)")
+    }
+
+    private func activitySummary(_ activity: Activity<DownloadActivityAttributes>) -> String {
+        let state = activity.content.state
+        return "id=\(activity.id) state=\(activity.activityState) progress=\(state.progress) tasks=\(state.activeCount)"
+    }
+
+    private func observeActivityState(_ activity: Activity<DownloadActivityAttributes>, source: String) {
+        activityStateTask?.cancel()
+        lastDiagnosticAt = .distantPast
+        logDiagnostic("\(source) · \(activitySummary(activity))")
+
+        activityStateTask = Task { @MainActor [weak self] in
+            for await state in activity.activityStateUpdates {
+                guard !Task.isCancelled, let self, self.activity?.id == activity.id else { return }
+                self.logDiagnostic("state changed · id=\(activity.id) state=\(state)")
+            }
+        }
+    }
+
     private func refresh(force: Bool) {
         reconcileExistingActivityIfNeeded()
 
         guard appState.customLiveActivityEnabled else {
-            endActivity(using: lastState)
+            endActivity(using: lastState, reason: "disabled")
             return
         }
 
         guard let state = makeState() else {
-            endActivity(using: lastState)
+            endActivity(using: lastState, reason: "no active downloads")
             return
         }
 
@@ -119,7 +156,7 @@ final class DownloadLiveActivityManager {
         // 如果系统任务启动失败（activeMode 仍是 .off），仍显示自定义活动。
         guard downloadManager.activeKeepAliveMode != .continuedProcessing
                 || appState.customLiveActivityDuringContinuedProcessing else {
-            endActivity(using: state)
+            endActivity(using: state, reason: "yield to continued processing")
             return
         }
 
@@ -149,6 +186,9 @@ final class DownloadLiveActivityManager {
         if let current = activity {
             let stillExists = existing.contains { $0.id == current.id }
             if !stillExists || !isUsable(current) {
+                logDiagnostic("detached · listed=\(stillExists) · \(activitySummary(current))")
+                activityStateTask?.cancel()
+                activityStateTask = nil
                 activity = nil
                 lastState = nil
                 lastUpdateAt = .distantPast
@@ -168,6 +208,7 @@ final class DownloadLiveActivityManager {
 
         if let adopted = usable.first {
             activity = adopted
+            observeActivityState(adopted, source: "adopted")
             lastState = nil
             lastUpdateAt = .distantPast
             LogStore.shared.info(
@@ -276,7 +317,7 @@ final class DownloadLiveActivityManager {
 
     private func requestActivity(with state: DownloadActivityAttributes.ContentState) {
         do {
-            activity = try Activity.request(
+            let created = try Activity.request(
                 attributes: DownloadActivityAttributes(startedAt: .now),
                 content: ActivityContent(
                     state: state,
@@ -285,6 +326,8 @@ final class DownloadLiveActivityManager {
                 ),
                 pushType: nil
             )
+            activity = created
+            observeActivityState(created, source: "created")
             lastState = state
             lastUpdateAt = .now
             LogStore.shared.info(
@@ -327,13 +370,16 @@ final class DownloadLiveActivityManager {
         )
         if appState.verboseLogging, force || now.timeIntervalSince(lastDiagnosticAt) >= 15 {
             lastDiagnosticAt = now
-            LogStore.shared.info("[activity.diag] update requested · id=\(activity.id) state=\(activity.activityState) app=\(UIApplication.shared.applicationState.rawValue) progress=\(state.progress) tasks=\(state.activeCount)")
+            logDiagnostic("update requested · id=\(activity.id) state=\(activity.activityState) progress=\(state.progress) tasks=\(state.activeCount)")
         }
         Task { await activity.update(content) }
     }
 
-    private func endActivity(using state: DownloadActivityAttributes.ContentState?) {
+    private func endActivity(using state: DownloadActivityAttributes.ContentState?, reason: String) {
         guard let activity else { return }
+        logDiagnostic("end requested · reason=\(reason) · \(activitySummary(activity))")
+        activityStateTask?.cancel()
+        activityStateTask = nil
         self.activity = nil
         lastState = nil
         lastUpdateAt = .distantPast
@@ -344,11 +390,12 @@ final class DownloadLiveActivityManager {
                 staleDate: nil
             )
         }
-        Task {
+        Task { @MainActor [weak self] in
             await activity.end(
                 content,
                 dismissalPolicy: .after(Date().addingTimeInterval(3))
             )
+            self?.logDiagnostic("end returned · id=\(activity.id) state=\(activity.activityState)")
         }
         LogStore.shared.info("[activity] ended")
     }
