@@ -20,6 +20,8 @@ final class PictureInPictureKeepAlive: NSObject, KeepAliveStrategy {
     let name = L("画中画 (PiP)")
     private(set) var isActive = false
     var onInterruption: (() -> Void)?
+    /// PiP 已经由系统启动完成。
+    var onDidStart: (() -> Void)?
     /// 「始终没能启动」回调（区别于「启动后被系统/用户结束」）。
     var onStartFailure: (() -> Void)?
 
@@ -282,15 +284,13 @@ final class PictureInPictureKeepAlive: NSObject, KeepAliveStrategy {
         let host = try makeHostView()
         let content = AVPictureInPictureVideoCallViewController()
         content.preferredContentSize = pipSize
-        // 与上游的隐藏宿主一致：内容层用不透明黑色。0.1pt 时整块高度不足一个像素，
-        // 不会出现透明层被系统补成浅色胶囊、反而更显眼的问题。
-        // 上游把背景同时写到 view 与 layer，并显式设置 alpha / clipsToBounds；
-        // 只设置 view.backgroundColor 在部分系统上仍会被合成出可见边缘。
+        // 与上游 GlobalRefresh-PiP 一致：使用透明内容视图，仅借助 PiP 会话保活。
+        // 不绘制黑色或占位内容，避免内容层参与灵动岛 / PiP 合成时产生冲突。
         content.view.frame = CGRect(origin: .zero, size: pipSize)
-        content.view.backgroundColor = .black
-        content.view.layer.backgroundColor = UIColor.black.cgColor
-        content.view.isOpaque = true
-        content.view.layer.isOpaque = true
+        content.view.backgroundColor = .clear
+        content.view.layer.backgroundColor = UIColor.clear.cgColor
+        content.view.isOpaque = false
+        content.view.layer.isOpaque = false
         content.view.alpha = 1
         content.view.clipsToBounds = true
         // 铺满一个透明子视图，保证内容宿主有稳定的内容与布局，而不是空壳。
@@ -689,6 +689,7 @@ extension PictureInPictureKeepAlive: @preconcurrency AVPictureInPictureControlle
         isStoppingSelf = false
         // 启动成功后再延迟提交共存类型，避免与其他 PiP 争抢。
         coexistence?.schedulePostStartUpdate(for: controller)
+        onDidStart?()
     }
 
     func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) {

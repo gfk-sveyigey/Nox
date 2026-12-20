@@ -309,6 +309,21 @@ public final class DownloadManager: NSObject, ObservableObject, URLSessionDownlo
         keepAlive.modePublisher
     }
 
+    /// PiP 已真正启动完成的事件。
+    public var pictureInPictureStartedPublisher: AnyPublisher<Void, Never> {
+        keepAlive.pictureInPictureStartedPublisher
+    }
+
+    /// PiP 已进入系统显示状态。
+    public var isPictureInPictureDisplaying: Bool {
+        keepAlive.isPictureInPictureDisplaying
+    }
+
+    /// Live Activity 是否应等待 PiP 完成启动。
+    public var isWaitingForPictureInPictureStart: Bool {
+        keepAlive.isWaitingForPictureInPictureStart
+    }
+
     /// 设置页切换保活方式。
     public func setKeepAliveMode(_ mode: KeepAliveMode) {
         // iOS 26 以下不提供持续处理；即便外部传入也不接受。

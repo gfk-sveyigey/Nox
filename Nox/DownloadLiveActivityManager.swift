@@ -62,12 +62,15 @@ final class DownloadLiveActivityManager {
             .map { _ in () }
             .eraseToAnyPublisher()
 
+        let pictureInPictureStarted = downloadManager.pictureInPictureStartedPublisher
+
         // 用 throttle 而不是 debounce：第一次变化立即处理，避免用户点了下载
         // 马上切走 / 锁定（尤其画中画启动会让 App 状态变化）时错过
         // 「只能在前台创建」的窗口；后续变化仍然合并到约 4 次/秒。
         downloads
             .merge(with: managerChanges)
             .merge(with: modeChanges)
+            .merge(with: pictureInPictureStarted)
             .throttle(for: .milliseconds(250), scheduler: RunLoop.main, latest: true)
             .sink { [weak self] in
                 Task { @MainActor in self?.refresh(force: false) }
@@ -161,6 +164,12 @@ final class DownloadLiveActivityManager {
         }
 
         if activity == nil {
+            // PiP 模式等待系统真正 didStart 后再创建活动。
+            // Activity.request 与 startPictureInPicture 并行时，iOS 可能保留活动状态却不把它放入灵动岛。
+            if downloadManager.isWaitingForPictureInPictureStart {
+                logDiagnostic("等待 PiP didStart 后创建活动")
+                return
+            }
             // Activity.request 只能在 App 前台发起。`.inactive` 仍属于前台
             // （例如画中画启动、切换 App 的瞬间），也允许尝试；真正的
             // `.background` 只能等下一次进入前台再开始展示。

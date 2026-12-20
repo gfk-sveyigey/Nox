@@ -15,16 +15,35 @@ public final class KeepAliveCoordinator: ObservableObject {
     @Published private(set) var activeMode: KeepAliveMode = .off
     /// 最近一次失败原因，用于设置页提示。
     @Published private(set) var lastError: String?
+    /// PiP 真正进入激活状态的事件。Live Activity 用它等待 PiP 完成启动。
+    @Published private(set) var pictureInPictureStartGeneration: Int = 0
 
     /// 当前实际生效的保活方式（跨模块只读入口）。
     public var currentMode: KeepAliveMode {
         activeMode
     }
 
+    /// PiP 控制器当前是否已由系统显示。
+    public var isPictureInPictureDisplaying: Bool {
+        pictureInPicture.isDisplaying
+    }
+
+    /// 当前任务正在等待 PiP 启动完成，Live Activity 应暂缓创建。
+    public var isWaitingForPictureInPictureStart: Bool {
+        guard preferredMode == .pictureInPicture, keepAliveNeeded else { return false }
+        guard activeMode == .off || activeMode == .pictureInPicture else { return false }
+        return !pictureInPicture.isDisplaying
+    }
+
     /// 当前实际生效保活方式的变化。Live Activity 用它判断何时让位给
     /// 系统为「持续处理」自动展示的活动。
     public var modePublisher: AnyPublisher<KeepAliveMode, Never> {
         $activeMode.eraseToAnyPublisher()
+    }
+
+    /// PiP 已真正启动的事件。
+    public var pictureInPictureStartedPublisher: AnyPublisher<Void, Never> {
+        $pictureInPictureStartGeneration.dropFirst().map { _ in () }.eraseToAnyPublisher()
     }
 
     /// 用户偏好的保活方式。
@@ -156,6 +175,13 @@ public final class KeepAliveCoordinator: ObservableObject {
         // 回调可能来自非主线程（音频中断通知等），显式跳回主线程再改状态。
         silentAudio.onInterruption = { [weak self] in
             Task { @MainActor in self?.handleInterruption() }
+        }
+        pictureInPicture.onDidStart = { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                self.pictureInPictureStartGeneration &+= 1
+                self.verboseLog("PiP didStart 已发布 · generation=\(self.pictureInPictureStartGeneration)")
+            }
         }
         pictureInPicture.onInterruption = { [weak self] in
             Task { @MainActor in self?.handleInterruption() }
