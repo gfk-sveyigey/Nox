@@ -336,7 +336,6 @@ private struct NativeBrowserTabMinimization: ViewModifier {
     }
 }
 
-#if DEBUG
 /// Temporary on-device probe: compares a native Tab label's Breathe effect with
 /// the same SF Symbol rendered in an ordinary SwiftUI overlay.
 private struct TabAnimationDiagnostics: View {
