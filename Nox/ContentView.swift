@@ -474,7 +474,7 @@ private struct ParseTabAvailability: UIViewControllerRepresentable {
         private func updateBreathing(in imageView: UIImageView) {
             guard #available(iOS 18.0, *) else { return }
             if breathingImageView !== imageView {
-                breathingImageView?.removeSymbolEffect(ofType: BreatheSymbolEffect.self)
+                breathingImageView?.removeSymbolEffect(ofType: BreatheSymbolEffect.self, options: [], animated: true, completion: nil)
                 breathingImageView = imageView
                 appliedBreathing = false
             }
@@ -483,7 +483,7 @@ private struct ParseTabAvailability: UIViewControllerRepresentable {
                 imageView.addSymbolEffect(.breathe)
                 breathingImageView = imageView
             } else {
-                imageView.removeSymbolEffect(ofType: BreatheSymbolEffect.self)
+                imageView.removeSymbolEffect(ofType: BreatheSymbolEffect.self, options: [], animated: true, completion: nil)
                 breathingImageView = nil
             }
             appliedBreathing = isBreathing
