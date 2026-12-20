@@ -54,14 +54,16 @@ struct ContentView: View {
         .environmentObject(pluginImport)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .overlay(alignment: .top) {
-            TabAnimationDiagnostics(
-                status: browserParseStatus,
-                symbolName: contextActionImage,
-                isBreathing: selectedTab == 0 && browserParseStatus == .parsing
-            )
-            .padding(.top, 64)
-            .allowsHitTesting(false)
-            .zIndex(10_000)
+            if #available(iOS 18.0, *) {
+                TabAnimationDiagnostics(
+                    status: browserParseStatus,
+                    symbolName: contextActionImage,
+                    isBreathing: selectedTab == 0 && browserParseStatus == .parsing
+                )
+                .padding(.top, 64)
+                .allowsHitTesting(false)
+                .zIndex(10_000)
+            }
         }
         .overlay {
             if !startupFinished {
@@ -338,6 +340,7 @@ private struct NativeBrowserTabMinimization: ViewModifier {
 
 /// Temporary on-device probe: compares a native Tab label's Breathe effect with
 /// the same SF Symbol rendered in an ordinary SwiftUI overlay.
+@available(iOS 18.0, *)
 private struct TabAnimationDiagnostics: View {
     let status: VideoBrowserView.BrowserParseStatus
     let symbolName: String
@@ -362,7 +365,7 @@ private struct TabAnimationDiagnostics: View {
                 .font(.system(size: 20, weight: .semibold))
                 .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: symbolName)
             VStack(alignment: .leading, spacing: 3) {
-                Text("TAB ANIMATION DIAGNOSTICS · DEBUG")
+                Text("TAB ANIMATION CHECK")
                     .font(.system(size: 10, weight: .bold, design: .monospaced))
                 Text("Tab: \(statusName) · \(symbolName)")
                 Text("Overlay: breathe \(isBreathing ? "ON" : "OFF") · Reduce Motion \(reduceMotion ? "ON" : "OFF")")
