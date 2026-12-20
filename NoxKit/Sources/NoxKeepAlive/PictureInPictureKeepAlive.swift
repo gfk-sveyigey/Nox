@@ -450,6 +450,33 @@ final class PictureInPictureKeepAlive: NSObject, KeepAliveStrategy {
         }
     }
 
+    /// 对齐上游的最小尺寸就绪判断：0.1pt 高度经 Auto Layout 后可能变成 0，
+    /// 但只要 source 仍在 window 且宽度有效，就把它视为可用的 subpixel source。
+    /// PiP 是否能启动仍由系统的 isPictureInPicturePossible 决定。
+    private func prepareSourceForStart() -> Bool {
+        guard let sourceView else {
+            verboseLog("启动 source 未就绪 · sourceView=nil")
+            return false
+        }
+
+        let size = pipSize
+        sourceWidth?.constant = size.width
+        sourceHeight?.constant = size.height
+        contentController?.preferredContentSize = size
+        contentController?.view.frame = CGRect(origin: .zero, size: size)
+        sourceView.setNeedsLayout()
+        sourceView.superview?.setNeedsLayout()
+        sourceView.superview?.layoutIfNeeded()
+        contentController?.view.setNeedsLayout()
+        contentController?.view.layoutIfNeeded()
+
+        let acceptsSubpixelSource = windowHeight < 1 && sourceView.bounds.width > 0
+        let sourceReady = (!sourceView.bounds.isEmpty || acceptsSubpixelSource)
+            && sourceView.window != nil
+        verboseLog("启动 source 检查 · ready=\(sourceReady) subpixel=\(acceptsSubpixelSource) bounds=\(sourceView.bounds) inWindow=\(sourceView.window != nil)")
+        return sourceReady
+    }
+
     /// 就绪才启动，且要求「连续两次为 true」以避免用瞬时值启动。
     ///
     /// 为什么不能见到一次 true 就启动：刚创建 controller 时 `isPictureInPicturePossible`
@@ -481,6 +508,11 @@ final class PictureInPictureKeepAlive: NSObject, KeepAliveStrategy {
             return
         }
         stopWaitCount = 0
+
+        guard prepareSourceForStart() else {
+            scheduleStartAttempt(for: controller, delay: Self.startRetryDelay)
+            return
+        }
 
         guard controller.isPictureInPicturePossible else {
             readyStreak = 0
