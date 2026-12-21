@@ -13,6 +13,7 @@ struct KeepAliveSettingsView: View {
     @ObservedObject var manager: DownloadManager
     @AppStorage("Nox.islandRefreshVideoWidth") private var islandRefreshVideoWidth = 320.0
     @AppStorage("Nox.islandRefreshVideoHeight") private var islandRefreshVideoHeight = 180.0
+    @AppStorage("Nox.islandRefreshPiPAutoCloseDelay") private var islandRefreshPiPAutoCloseDelay = 1.0
     @State private var islandRefreshPiPStatus = ""
 
     init(manager: DownloadManager) {
@@ -70,7 +71,7 @@ struct KeepAliveSettingsView: View {
                         HStack {
                             Text(L("灵动岛刷新辅助 PiP 视频尺寸"))
                             Spacer()
-                            Text("\(Int(islandRefreshVideoWidth)) × \(Int(islandRefreshVideoHeight)) px")
+                            Text("\(Int(islandRefreshVideoWidth)) × \(islandRefreshVideoHeight, specifier: "%.1f")")
                                 .foregroundStyle(.secondary)
                                 .monospacedDigit()
                         }
@@ -84,12 +85,25 @@ struct KeepAliveSettingsView: View {
                         HStack(spacing: 8) {
                             Text(L("高"))
                                 .foregroundStyle(.secondary)
-                            Slider(value: $islandRefreshVideoHeight, in: 90...720, step: 18)
+                            Slider(value: $islandRefreshVideoHeight, in: 0.1...720, step: 0.1)
                         }
+
+                        HStack {
+                            Text(L("启动后自动关闭"))
+                            Spacer()
+                            Text("\(islandRefreshPiPAutoCloseDelay, specifier: "%.1f") s")
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                        Slider(value: $islandRefreshPiPAutoCloseDelay, in: 0...30, step: 0.1)
+                        Text(L("从辅助 PiP 启动成功时开始计时，0 秒表示成功后立即关闭。"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
 
                         IslandRefreshPiPPreview(
                             videoWidth: Int(islandRefreshVideoWidth),
-                            videoHeight: Int(islandRefreshVideoHeight),
+                            videoHeight: islandRefreshVideoHeight,
+                            autoCloseDelay: islandRefreshPiPAutoCloseDelay,
                             status: $islandRefreshPiPStatus
                         )
                         .frame(height: 150)
@@ -109,7 +123,7 @@ struct KeepAliveSettingsView: View {
                     if appState.keepAliveMode == .pictureInPicture {
                         Text(L("拖动到最左即最小：窗口高 0.1pt，视觉隐藏、不影响操作；越往右窗口越大。"))
                         Text(L("使用画中画保活时，实时活动可能不会显示在灵动岛上。遇到这种情况，可用下面的计算视频辅助 PiP 测试触发系统刷新。"))
-                        Text(L("辅助 PiP 不是保活窗口；视频由画布实时生成，宽高用于调整视频画幅。请直接点预览内的「启动辅助 PiP」测试。"))
+                        Text(L("辅助 PiP 不是保活窗口；视频由画布实时生成，宽高用于调整视频画幅比例，高度最低为 0.1。请直接点预览内的「启动辅助 PiP」测试。"))
                     }
                 }
             }

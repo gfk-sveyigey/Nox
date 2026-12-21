@@ -5,7 +5,8 @@ import WebKit
 /// the system's Live Activity / Dynamic Island presentation.
 struct IslandRefreshPiPPreview: UIViewRepresentable {
     let videoWidth: Int
-    let videoHeight: Int
+    let videoHeight: Double
+    let autoCloseDelay: Double
     @Binding var status: String
 
     func makeCoordinator() -> Coordinator {
@@ -26,6 +27,7 @@ struct IslandRefreshPiPPreview: UIViewRepresentable {
         webView.navigationDelegate = context.coordinator
         context.coordinator.videoWidth = videoWidth
         context.coordinator.videoHeight = videoHeight
+        context.coordinator.autoCloseDelay = autoCloseDelay
         webView.loadHTMLString(Self.html, baseURL: nil)
         return webView
     }
@@ -33,13 +35,16 @@ struct IslandRefreshPiPPreview: UIViewRepresentable {
     func updateUIView(_ webView: WKWebView, context: Context) {
         context.coordinator.status = $status
         guard context.coordinator.videoWidth != videoWidth ||
-                context.coordinator.videoHeight != videoHeight else { return }
+                context.coordinator.videoHeight != videoHeight ||
+                context.coordinator.autoCloseDelay != autoCloseDelay else { return }
         context.coordinator.videoWidth = videoWidth
         context.coordinator.videoHeight = videoHeight
-        webView.evaluateJavaScript("window.setVideoSize && window.setVideoSize(\(videoWidth), \(videoHeight));")
+        context.coordinator.autoCloseDelay = autoCloseDelay
+        context.coordinator.applySettings(to: webView)
     }
 
     static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
+        webView.evaluateJavaScript("window.dispose && window.dispose();")
         webView.stopLoading()
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "islandPiP")
     }
@@ -48,7 +53,8 @@ struct IslandRefreshPiPPreview: UIViewRepresentable {
     final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         var status: Binding<String>
         var videoWidth = 0
-        var videoHeight = 0
+        var videoHeight = 0.0
+        var autoCloseDelay = 1.0
 
         init(status: Binding<String>) {
             self.status = status
@@ -60,7 +66,11 @@ struct IslandRefreshPiPPreview: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            webView.evaluateJavaScript("window.setVideoSize && window.setVideoSize(\(videoWidth), \(videoHeight));")
+            applySettings(to: webView)
+        }
+
+        func applySettings(to webView: WKWebView) {
+            webView.evaluateJavaScript("window.configurePiP && window.configurePiP(\(videoWidth), \(videoHeight), \(autoCloseDelay));")
         }
     }
 
@@ -100,6 +110,51 @@ struct IslandRefreshPiPPreview: UIViewRepresentable {
           let width = 320;
           let height = 180;
           let drawingStarted = false;
+          let autoCloseDelay = 1;
+          let autoCloseTimer = null;
+          let startCheckTimer = null;
+          let pipStarted = false;
+          let closedAutomatically = false;
+
+          function clearTimers() {
+            clearTimeout(autoCloseTimer);
+            clearTimeout(startCheckTimer);
+            autoCloseTimer = null;
+            startCheckTimer = null;
+          }
+
+          function closePiP(automatic = false) {
+            clearTimers();
+            closedAutomatically = automatic;
+            try {
+              if (video.webkitPresentationMode === 'picture-in-picture') {
+                video.webkitSetPresentationMode('inline');
+              } else if (document.pictureInPictureElement === video && document.exitPictureInPicture) {
+                document.exitPictureInPicture().catch(error => send(`PiP 关闭失败：${String(error)}`));
+              }
+            } catch (error) {
+              send(`PiP 关闭失败：${String(error)}`);
+            }
+          }
+
+          function didStartPiP() {
+            if (pipStarted) return;
+            pipStarted = true;
+            clearTimers();
+            send('辅助 PiP 已启动');
+            if (autoCloseDelay === 0) {
+              closePiP(true);
+            } else {
+              autoCloseTimer = setTimeout(() => closePiP(true), autoCloseDelay * 1000);
+            }
+          }
+
+          function didStopPiP() {
+            pipStarted = false;
+            clearTimers();
+            send(closedAutomatically ? '辅助 PiP 已自动关闭' : '辅助 PiP 已关闭');
+            closedAutomatically = false;
+          }
 
           function draw() {
             if (!ctx) return;
@@ -132,9 +187,11 @@ struct IslandRefreshPiPPreview: UIViewRepresentable {
 
           function setVideoSize(w, h) {
             width = Math.max(64, Math.min(1280, Math.round(w)));
-            height = Math.max(64, Math.min(720, Math.round(h)));
-            canvas.width = width;
-            canvas.height = height;
+            height = Math.max(0.1, Math.min(720, Math.round(h * 10) / 10));
+            // Canvas dimensions are integers. Scale both axes to retain fractional aspect ratios.
+            const pixelScale = Number.isInteger(height) ? 1 : 10;
+            canvas.width = Math.round(width * pixelScale);
+            canvas.height = Math.round(height * pixelScale);
             if (!drawingStarted) {
               drawingStarted = true;
               requestAnimationFrame(draw);
@@ -152,47 +209,55 @@ struct IslandRefreshPiPPreview: UIViewRepresentable {
 
           video.addEventListener('webkitpresentationmodechanged', () => {
             const mode = video.webkitPresentationMode || 'unknown';
-            send(mode === 'picture-in-picture' ? '辅助 PiP 已启动' : '辅助 PiP 已关闭');
+            if (mode === 'picture-in-picture') didStartPiP();
+            else if (pipStarted) didStopPiP();
           });
-          video.addEventListener('enterpictureinpicture', () => send('辅助 PiP 已启动'));
-          video.addEventListener('leavepictureinpicture', () => send('辅助 PiP 已关闭'));
+          video.addEventListener('enterpictureinpicture', didStartPiP);
+          video.addEventListener('leavepictureinpicture', didStopPiP);
 
           document.getElementById('start').addEventListener('click', () => {
+            if (pipStarted) return;
+            clearTimers();
+            closedAutomatically = false;
             video.play().catch(error => send(`视频播放失败：${String(error)}`));
             if (typeof video.webkitSetPresentationMode === 'function' &&
                 typeof video.webkitSupportsPresentationMode === 'function' &&
                 video.webkitSupportsPresentationMode('picture-in-picture')) {
               try {
-                video.webkitSetPresentationMode('picture-in-picture');
                 send('已请求启动辅助 PiP');
-                setTimeout(() => {
+                startCheckTimer = setTimeout(() => {
                   if (video.webkitPresentationMode !== 'picture-in-picture') {
                     send('系统未进入辅助 PiP');
                   }
                 }, 3000);
+                video.webkitSetPresentationMode('picture-in-picture');
                 return;
               } catch (error) {
+                clearTimers();
                 send(`PiP 启动失败：${String(error)}`);
                 return;
               }
             }
             if (typeof video.requestPictureInPicture === 'function') {
               video.requestPictureInPicture()
-                .then(() => send('辅助 PiP 已启动'))
+                .then(() => {
+                  if (document.pictureInPictureElement === video) didStartPiP();
+                })
                 .catch(error => send(`PiP 启动失败：${String(error)}`));
             } else {
               send('当前 WebKit 没有 PiP 媒体接口');
             }
           });
 
-          document.getElementById('stop').addEventListener('click', () => {
-            if (typeof video.webkitSetPresentationMode === 'function') {
-              video.webkitSetPresentationMode('inline');
-            } else if (document.pictureInPictureElement && document.exitPictureInPicture) {
-              document.exitPictureInPicture().catch(() => {});
-            }
-          });
-          window.setVideoSize = setVideoSize;
+          document.getElementById('stop').addEventListener('click', () => closePiP());
+          window.configurePiP = (w, h, delay) => {
+            autoCloseDelay = Math.max(0, Math.min(30, delay));
+            if (width !== w || height !== h) setVideoSize(w, h);
+          };
+          window.dispose = () => {
+            closePiP();
+            if (video.srcObject) video.srcObject.getTracks().forEach(track => track.stop());
+          };
         })();
       </script>
     </body>
