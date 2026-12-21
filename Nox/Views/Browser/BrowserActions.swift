@@ -131,24 +131,52 @@ extension VideoBrowserView {
             // 等 sheet 退场动画走完再弹 alert：动画期间同步 present 会被系统静默丢弃
             try? await Task.sleep(nanoseconds: 450_000_000)
 
-            let suggestedURL = URL(fileURLWithPath: suggested)
-            let fileExtension = suggestedURL.pathExtension
-
-            // 输入框只放主名，扩展名单独固定，用户看不到也改不了
-            filenameInput = suggestedURL.deletingPathExtension().lastPathComponent
-
-            pendingRequest = DownloadRequest(
+            queueDownload(DownloadRequest(
                 title: title,
                 variant: variant,
                 referer: referer,
                 cookieHeader: cookieHeader,
                 metadata: metadata,
-                fileExtension: fileExtension,
+                fileExtension: (suggested as NSString).pathExtension,
                 defaultFilename: suggested
-            )
-
-            isFilenameDialogPresented = true
+            ))
         }
+    }
+
+    /// Webpage downloads share filename confirmation and the existing task queue.
+    func download(_ request: BrowserDownloadRequest) {
+        showParseSheet = false
+        showSniffer = false
+        let fileExtension = (request.filename as NSString).pathExtension
+        let title = (request.filename as NSString).deletingPathExtension
+        let variant = VideoVariant(quality: "网页下载", format: fileExtension, url: request.url)
+        let suggested = downloads.suggestedFilename(
+            title: title, quality: variant.quality, format: variant.format,
+            filename: request.filename
+        )
+        Task {
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            queueDownload(DownloadRequest(
+                title: title, variant: variant, referer: request.referer,
+                cookieHeader: request.cookieHeader, metadata: request.metadata,
+                fileExtension: (suggested as NSString).pathExtension,
+                defaultFilename: suggested
+            ))
+        }
+    }
+
+    private func queueDownload(_ request: DownloadRequest) {
+        queuedDownloadRequests.append(request)
+        presentNextDownload()
+    }
+
+    func presentNextDownload() {
+        guard pendingRequest == nil, !isFilenameDialogPresented,
+              !queuedDownloadRequests.isEmpty else { return }
+        let request = queuedDownloadRequests.removeFirst()
+        filenameInput = (request.defaultFilename as NSString).deletingPathExtension
+        pendingRequest = request
+        isFilenameDialogPresented = true
     }
 
     func commit(_ request: DownloadRequest, useCustom: Bool) {

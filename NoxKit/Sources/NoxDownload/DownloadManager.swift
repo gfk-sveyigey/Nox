@@ -480,9 +480,9 @@ public final class DownloadManager: NSObject, ObservableObject, URLSessionDownlo
     }
 
     /// 供「选择文件名」弹窗预填：按 `title-quality.ext` 生成，并避开 Documents 里的同名文件。
-    public func suggestedFilename(title: String, quality: String, format: String) -> String {
+    public func suggestedFilename(title: String, quality: String, format: String, filename: String? = nil) -> String {
         let ext = Self.fileExtension(for: format)
-        return Self.uniqueFilename("\(title)-\(quality).\(ext)")
+        return Self.uniqueFilename(filename ?? "\(title)-\(quality).\(ext)")
     }
 
     /// 重试即「继续」：已下载的分片会保留，从断点开始。

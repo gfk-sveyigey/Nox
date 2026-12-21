@@ -326,7 +326,7 @@ extension DownloadManager {
 
         // m3u8 走独立管线：清单 → 分片 → AES-128 解密 → 合并。
         // 它的总大小事先未知、分片数量由清单决定，套用字节分片逻辑没有意义。
-        if live.format.lowercased() == "m3u8" {
+        if live.format.lowercased() == "m3u8", live.metadata?.isWebpageDownload != true {
             await beginHLS(live, token: token)
             return
         }
@@ -352,7 +352,9 @@ extension DownloadManager {
             url: live.sourceURL,
             referer: live.refererURL,
             cookieHeader: live.cookieHeader,
-            allowsCellularAccess: allowsCellularDownloads
+            allowsCellularAccess: allowsCellularDownloads,
+            requestHeaders: live.metadata?.requestHeaders ?? [:],
+            allowsHTMLResponse: live.metadata?.allowsHTMLResponse ?? false
         )
 
         guard isCurrentRun(id, token: token) else { return }

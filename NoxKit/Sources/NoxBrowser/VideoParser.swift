@@ -8,7 +8,7 @@ import NoxParsing
 
 /// 浏览器宿主 + 解析调度。具体站点的规则由 `VideoSiteParser` 实现。
 @MainActor
-public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate {
+public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
     @Published public private(set) var isLoading = false
     /// 当前页面的加载进度（0…1），来自 `WKWebView.estimatedProgress`。
     ///
@@ -39,6 +39,10 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
 
     /// 最近一次主框架导航的目标地址，供失败后的「重试」使用。
     public private(set) var lastLoadURL: URL?
+
+    public let downloadRequests = PassthroughSubject<BrowserDownloadRequest, Never>()
+    public let downloadErrors = PassthroughSubject<String, Never>()
+    var pendingWebDownloads: [ObjectIdentifier: BrowserDownloadContext] = [:]
 
     private var webView: WKWebView
     @Published public private(set) var browserGeneration = 0
@@ -132,6 +136,7 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
         // （典型是 YouTube）判定成机器人，要求「请登录，以便我们确认你不是聊天机器人」。
         setDesktopMode(desktopMode, reload: false)
         webView.navigationDelegate = self
+        webView.uiDelegate = self
         // 边缘左右滑动 = 后退 / 前进
         webView.allowsBackForwardNavigationGestures = true
         // 拖动页面即收起键盘
@@ -149,7 +154,14 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
     public func resetBrowser(desktopMode: Bool) {
         let old = webView
         old.navigationDelegate = nil
+        old.uiDelegate = nil
         old.stopLoading()
+        let downloads = Array(pendingWebDownloads.values)
+        pendingWebDownloads.removeAll()
+        for context in downloads {
+            context.download.delegate = nil
+            context.download.cancel { _ in }
+        }
         failureNavigation = nil
         failedHistoryItems.removeAll()
         isHistoryNavigation = false
@@ -299,6 +311,13 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
         }
     }
 
+    func restorePageAfterDownload() {
+        isLoading = false
+        isUserInitiatedLoad = false
+        restoreCurrentDocumentState()
+        pageReady = loadErrorMessage == nil && webView.url != nil
+    }
+
     // MARK: - WKNavigationDelegate
 
     public func webView(
@@ -306,6 +325,10 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
         decidePolicyFor navigationAction: WKNavigationAction,
         decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
     ) {
+        if navigationAction.shouldPerformDownload {
+            decisionHandler(.download)
+            return
+        }
         if navigationAction.targetFrame?.isMainFrame == true,
            loadErrorMessage != nil,
            navigationAction.navigationType == .reload {
@@ -326,6 +349,16 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
         decidePolicyFor navigationResponse: WKNavigationResponse,
         decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void
     ) {
+        let response = navigationResponse.response
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 200
+        let disposition = (response as? HTTPURLResponse)?
+            .value(forHTTPHeaderField: "Content-Disposition")?
+            .split(separator: ";", maxSplits: 1).first?
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if status < 400, disposition == "attachment" || !navigationResponse.canShowMIMEType {
+            decisionHandler(.download)
+            return
+        }
         guard navigationResponse.isForMainFrame,
               let response = navigationResponse.response as? HTTPURLResponse else {
             decisionHandler(.allow)
@@ -430,7 +463,8 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
     private func pageReadyAfterFailure(_ error: Error) -> Bool {
         let nsError = error as NSError
         let cancelled = nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled
-        guard cancelled else { return false }
+        let interrupted = nsError.domain == "WebKitErrorDomain" && nsError.code == 102
+        guard cancelled || interrupted else { return false }
         return webView.url != nil && !webView.isLoading
     }
 

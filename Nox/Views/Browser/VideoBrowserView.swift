@@ -30,6 +30,7 @@ struct VideoBrowserView: View {
     @State var parseError: String?
     @State var showParseSheet = false
     @State var showSniffer = false
+    @State var queuedDownloadRequests: [DownloadRequest] = []
     @State var pendingRequest: DownloadRequest?
     @State var isFilenameDialogPresented = false
     /// 只存**不含扩展名**的主名 —— 扩展名固定，不让用户改
@@ -168,6 +169,12 @@ struct VideoBrowserView: View {
             // 浏览页没有导航栏内容。保留空 NavigationStack 的导航栏会在地址栏上方
             // 多出一条空白，直接隐藏；顶部安全区仍由系统保留。
             .toolbar(.hidden, for: .navigationBar)
+            .onReceive(parser.downloadRequests) { request in
+                download(request)
+            }
+            .onReceive(parser.downloadErrors) { message in
+                errorMessage = message
+            }
             .onAppear {
                 parser.setDesktopMode(appState.browserDesktopMode)
                 loadRequestedURLIfNeeded()
@@ -256,7 +263,13 @@ struct VideoBrowserView: View {
             .onChange(of: isFilenameDialogPresented) { _, presented in
                 // 任何非「保存」的关闭路径（点空白、下拉收起、系统收起）都视为取消：
                 // 只丢弃待办请求，不会入队下载。
-                if !presented { pendingRequest = nil }
+                if !presented {
+                    pendingRequest = nil
+                    Task {
+                        try? await Task.sleep(nanoseconds: 450_000_000)
+                        presentNextDownload()
+                    }
+                }
             }
 
         }

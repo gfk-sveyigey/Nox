@@ -102,6 +102,10 @@ extension DownloadManager {
         request.allowsCellularAccess = allowsCellularDownloads
         request.setValue("video/*,*/*;q=0.8", forHTTPHeaderField: "Accept")
 
+        for (name, value) in record.metadata?.requestHeaders ?? [:] {
+            request.setValue(value, forHTTPHeaderField: name)
+        }
+
         if let referer = record.refererURL {
             request.setValue(referer.absoluteString, forHTTPHeaderField: "Referer")
         }
