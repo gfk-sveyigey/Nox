@@ -44,6 +44,18 @@ struct KeepAliveSettingsView: View {
                     .disabled(!appState.customLiveActivityEnabled)
                 }
 
+                if appState.keepAliveMode == .pictureInPicture {
+                    Toggle(isOn: Binding(
+                        get: { appState.auxiliaryPictureInPictureEnabled },
+                        set: { manager.setAuxiliaryPictureInPictureEnabled($0) }
+                    )) {
+                        Text(L("辅助画中画"))
+                    }
+                    Text(L("辅助实时活动显示在灵动岛上。每次冷启动后，仅首次符合条件的任务开始时使用一次 160 × 1 视频；跟随任务时先启动辅助画中画，再启动保活画中画；常驻时辅助画中画启动成功后立即关闭。"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
                 // 只有画中画才有悬浮窗，其它保活方式下这个滑块没有意义。
                 if appState.keepAliveMode == .pictureInPicture {
                     VStack(alignment: .leading, spacing: 6) {

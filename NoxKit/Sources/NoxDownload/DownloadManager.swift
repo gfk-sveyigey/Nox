@@ -219,6 +219,7 @@ public final class DownloadManager: NSObject, ObservableObject, URLSessionDownlo
             self?.pauseForKeepAliveInterruption()
         }
         keepAlive.verboseLogging = store.verboseLogging
+        keepAlive.auxiliaryPictureInPictureEnabled = store.auxiliaryPictureInPictureEnabled
         keepAlive.preferredMode = store.keepAliveMode
         keepAlive.piPCoexistenceFallback = store.pipCoexistenceFallback
         keepAlive.lifetime = store.keepAliveLifetime
@@ -396,6 +397,12 @@ public final class DownloadManager: NSObject, ObservableObject, URLSessionDownlo
         store.pipCoexistenceFallback = fallback
         store.persist()
         keepAlive.piPCoexistenceFallback = fallback
+    }
+
+    public func setAuxiliaryPictureInPictureEnabled(_ enabled: Bool) {
+        store.auxiliaryPictureInPictureEnabled = enabled
+        store.persist()
+        keepAlive.auxiliaryPictureInPictureEnabled = enabled
     }
 
     /// 设置页切换「保活模式」（跟随下载任务 / 启动即常驻）。
