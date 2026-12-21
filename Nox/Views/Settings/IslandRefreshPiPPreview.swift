@@ -1,5 +1,6 @@
 import SwiftUI
 import WebKit
+import NoxCore
 
 /// A computed HTML media stream used only to test whether WebKit PiP refreshes
 /// the system's Live Activity / Dynamic Island presentation.
@@ -28,6 +29,7 @@ struct IslandRefreshPiPPreview: UIViewRepresentable {
         context.coordinator.videoWidth = videoWidth
         context.coordinator.videoHeight = videoHeight
         context.coordinator.autoCloseDelay = autoCloseDelay
+        LogStore.shared.info("[islandRefresh.pip] 创建 WebView · width=\(videoWidth) height=\(videoHeight) autoClose=\(autoCloseDelay)s")
         webView.loadHTMLString(Self.html, baseURL: nil)
         return webView
     }
@@ -45,6 +47,7 @@ struct IslandRefreshPiPPreview: UIViewRepresentable {
 
     static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
         webView.evaluateJavaScript("window.dispose && window.dispose();")
+        LogStore.shared.info("[islandRefresh.pip] 拆除 WebView")
         webView.stopLoading()
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "islandPiP")
     }
@@ -61,16 +64,42 @@ struct IslandRefreshPiPPreview: UIViewRepresentable {
         }
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-            guard message.name == "islandPiP", let value = message.body as? String else { return }
-            status.wrappedValue = value
+            guard message.name == "islandPiP" else { return }
+            if let value = message.body as? String {
+                LogStore.shared.info("[islandRefresh.pip] \(value)")
+                status.wrappedValue = value
+            } else if let payload = message.body as? [String: Any],
+                      let diagnostic = payload["diagnostic"] as? String {
+                LogStore.shared.info("[islandRefresh.pip] \(diagnostic)")
+            }
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            LogStore.shared.info("[islandRefresh.pip] 页面加载完成")
             applySettings(to: webView)
         }
 
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            LogStore.shared.error("[islandRefresh.pip] 页面加载失败 · \(error.localizedDescription)")
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            LogStore.shared.error("[islandRefresh.pip] 页面加载失败 · \(error.localizedDescription)")
+        }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            LogStore.shared.error("[islandRefresh.pip] WebKit 内容进程已终止")
+        }
+
         func applySettings(to webView: WKWebView) {
-            webView.evaluateJavaScript("window.configurePiP && window.configurePiP(\(videoWidth), \(videoHeight), \(autoCloseDelay));")
+            LogStore.shared.info("[islandRefresh.pip] 应用设置 · width=\(videoWidth) height=\(videoHeight) autoClose=\(autoCloseDelay)s")
+            webView.evaluateJavaScript("window.configurePiP && window.configurePiP(\(videoWidth), \(videoHeight), \(autoCloseDelay));") { _, error in
+                if let error {
+                    Task { @MainActor in
+                        LogStore.shared.error("[islandRefresh.pip] 应用设置失败 · \(error.localizedDescription)")
+                    }
+                }
+            }
         }
     }
 
@@ -113,31 +142,82 @@ struct IslandRefreshPiPPreview: UIViewRepresentable {
           let autoCloseDelay = 1;
           let autoCloseTimer = null;
           let startCheckTimer = null;
+          let closeRetryTimer = null;
+          let closeAttempts = 0;
           let pipStarted = false;
           let closedAutomatically = false;
+
+          function diagnose(event) {
+            const track = video.srcObject?.getVideoTracks()[0];
+            const settings = track?.getSettings ? track.getSettings() : {};
+            const error = video.error ? `${video.error.code} ${video.error.message}` : 'none';
+            const pipWindow = document.pictureInPictureElement === video ? 'active' : 'inactive';
+            window.webkit.messageHandlers.islandPiP.postMessage({ diagnostic:
+              `${event} · t=${performance.now().toFixed(1)}ms configured=${width}x${height}` +
+              ` canvas=${canvas.width}x${canvas.height} video=${video.videoWidth}x${video.videoHeight}` +
+              ` track=${JSON.stringify(settings)} readyState=${video.readyState} networkState=${video.networkState}` +
+              ` paused=${video.paused} mode=${video.webkitPresentationMode || 'unknown'} standardPiP=${pipWindow}` +
+              ` autoClose=${autoCloseDelay}s closeAttempts=${closeAttempts} error=${error}`
+            });
+          }
+
+          window.addEventListener('error', event => diagnose(`JavaScript error ${event.message}`));
+          window.addEventListener('unhandledrejection', event => diagnose(`Promise rejection ${String(event.reason)}`));
+          for (const event of ['loadedmetadata', 'loadeddata', 'canplay', 'playing', 'pause', 'waiting', 'stalled', 'resize', 'error']) {
+            video.addEventListener(event, () => diagnose(`video ${event}`));
+          }
+          document.addEventListener('visibilitychange', () => diagnose(`visibility ${document.visibilityState}`));
 
           function clearTimers() {
             clearTimeout(autoCloseTimer);
             clearTimeout(startCheckTimer);
+            clearTimeout(closeRetryTimer);
             autoCloseTimer = null;
             startCheckTimer = null;
+            closeRetryTimer = null;
+          }
+
+          function isPiPActive() {
+            return video.webkitPresentationMode === 'picture-in-picture' ||
+              document.pictureInPictureElement === video;
+          }
+
+          function attemptClosePiP() {
+            closeRetryTimer = null;
+            if (!isPiPActive()) {
+              if (pipStarted) didStopPiP();
+              return;
+            }
+            if (closeAttempts >= 50) {
+              send('辅助 PiP 关闭超时，请点关闭重试');
+              return;
+            }
+            closeAttempts += 1;
+            diagnose("关闭尝试");
+            // WebKit can silently ignore mode changes during the entry transition.
+            // Keep checking until inline mode or the exit event confirms closure.
+            closeRetryTimer = setTimeout(attemptClosePiP, 100);
+            try {
+              if (video.webkitPresentationMode === 'picture-in-picture') {
+                video.webkitSetPresentationMode('inline');
+              } else if (document.pictureInPictureElement === video && document.exitPictureInPicture) {
+                document.exitPictureInPicture().catch(error => send(`PiP 关闭失败，将重试：${String(error)}`));
+              }
+            } catch (error) {
+              send(`PiP 关闭失败，将重试：${String(error)}`);
+            }
           }
 
           function closePiP(automatic = false) {
             clearTimers();
             closedAutomatically = automatic;
-            try {
-              if (video.webkitPresentationMode === 'picture-in-picture') {
-                video.webkitSetPresentationMode('inline');
-              } else if (document.pictureInPictureElement === video && document.exitPictureInPicture) {
-                document.exitPictureInPicture().catch(error => send(`PiP 关闭失败：${String(error)}`));
-              }
-            } catch (error) {
-              send(`PiP 关闭失败：${String(error)}`);
-            }
+            diagnose(automatic ? "自动关闭请求" : "手动关闭请求");
+            closeAttempts = 0;
+            attemptClosePiP();
           }
 
           function didStartPiP() {
+            diagnose("启动成功回调");
             if (pipStarted) return;
             pipStarted = true;
             clearTimers();
@@ -150,6 +230,8 @@ struct IslandRefreshPiPPreview: UIViewRepresentable {
           }
 
           function didStopPiP() {
+            diagnose("退出回调或状态确认");
+            if (!pipStarted) return;
             pipStarted = false;
             clearTimers();
             send(closedAutomatically ? '辅助 PiP 已自动关闭' : '辅助 PiP 已关闭');
@@ -197,6 +279,7 @@ struct IslandRefreshPiPPreview: UIViewRepresentable {
               requestAnimationFrame(draw);
             }
             send(`视频源尺寸：${width} × ${height}`);
+            diagnose("视频尺寸已更新");
           }
 
           setVideoSize(width, height);
@@ -205,9 +288,11 @@ struct IslandRefreshPiPPreview: UIViewRepresentable {
             return;
           }
           video.srcObject = canvas.captureStream(12);
-          video.play().catch(() => {});
+          video.play().catch(error => send(`初始播放失败：${String(error)}`));
+          diagnose("视频流已挂载");
 
           video.addEventListener('webkitpresentationmodechanged', () => {
+            diagnose('webkitpresentationmodechanged');
             const mode = video.webkitPresentationMode || 'unknown';
             if (mode === 'picture-in-picture') didStartPiP();
             else if (pipStarted) didStopPiP();
@@ -216,6 +301,7 @@ struct IslandRefreshPiPPreview: UIViewRepresentable {
           video.addEventListener('leavepictureinpicture', didStopPiP);
 
           document.getElementById('start').addEventListener('click', () => {
+            diagnose('点击启动');
             if (pipStarted) return;
             clearTimers();
             closedAutomatically = false;
@@ -226,6 +312,7 @@ struct IslandRefreshPiPPreview: UIViewRepresentable {
               try {
                 send('已请求启动辅助 PiP');
                 startCheckTimer = setTimeout(() => {
+                  diagnose('启动后核对');
                   if (video.webkitPresentationMode !== 'picture-in-picture') {
                     send('系统未进入辅助 PiP');
                   }
@@ -239,6 +326,7 @@ struct IslandRefreshPiPPreview: UIViewRepresentable {
               }
             }
             if (typeof video.requestPictureInPicture === 'function') {
+              diagnose('请求标准 PiP');
               video.requestPictureInPicture()
                 .then(() => {
                   if (document.pictureInPictureElement === video) didStartPiP();
@@ -252,6 +340,7 @@ struct IslandRefreshPiPPreview: UIViewRepresentable {
           document.getElementById('stop').addEventListener('click', () => closePiP());
           window.configurePiP = (w, h, delay) => {
             autoCloseDelay = Math.max(0, Math.min(30, delay));
+            diagnose("配置更新");
             if (width !== w || height !== h) setVideoSize(w, h);
           };
           window.dispose = () => {
