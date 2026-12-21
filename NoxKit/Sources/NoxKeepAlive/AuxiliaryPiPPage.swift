@@ -1,6 +1,6 @@
-/// Shared generated-video page for the settings preview and automatic auxiliary PiP.
-public enum AuxiliaryPiPPage {
-    public static let html = #"""
+/// Generated-video page for automatic auxiliary PiP.
+enum AuxiliaryPiPPage {
+    static let html = #"""
     <!doctype html>
     <html>
     <head>
@@ -13,18 +13,10 @@ public enum AuxiliaryPiPPage {
                    overflow: hidden; border-radius: 8px; background: #080b12; }
         video { display: block; width: min(100%, 220px); max-height: 76px; object-fit: contain;
                 background: #080b12; border-radius: 5px; }
-        .buttons { display: flex; gap: 8px; margin-top: 8px; }
-        button { border: 0; border-radius: 8px; padding: 8px 10px; color: white;
-                 background: #1879d2; font: 600 13px -apple-system, sans-serif; }
-        button.stop { color: #e4e7ed; background: #343943; }
       </style>
     </head>
     <body>
       <div class="preview"><video id="pipVideo" muted playsinline autoplay></video></div>
-      <div class="buttons">
-        <button id="start">启动辅助 PiP</button>
-        <button id="stop" class="stop">关闭</button>
-      </div>
       <canvas id="source" hidden></canvas>
       <script>
         (() => {
@@ -212,7 +204,7 @@ public enum AuxiliaryPiPPage {
           video.addEventListener('leavepictureinpicture', didStopPiP);
 
           function startPiP() {
-            diagnose('点击启动');
+            diagnose('请求启动');
             if (pipStarted || startPending || isPiPActive()) return;
             clearTimers();
             closeAttempts = 0;
@@ -260,9 +252,7 @@ public enum AuxiliaryPiPPage {
             }
           }
           window.startPiP = startPiP;
-          document.getElementById('start').addEventListener('click', startPiP);
 
-          document.getElementById('stop').addEventListener('click', () => closePiP());
           window.configurePiP = (w, h, delay) => {
             autoCloseDelay = Math.max(-1, Math.min(30, delay));
             diagnose("配置更新");
