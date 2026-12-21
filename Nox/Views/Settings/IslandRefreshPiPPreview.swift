@@ -144,6 +144,8 @@ struct IslandRefreshPiPPreview: UIViewRepresentable {
           let startCheckTimer = null;
           let closeRetryTimer = null;
           let closeAttempts = 0;
+          const hasStandardPiPState = 'pictureInPictureElement' in document;
+          let startPending = false;
           let pipStarted = false;
           let closedAutomatically = false;
 
@@ -185,10 +187,10 @@ struct IslandRefreshPiPPreview: UIViewRepresentable {
           function attemptClosePiP() {
             closeRetryTimer = null;
             if (!isPiPActive()) {
-              if (pipStarted) didStopPiP();
+              if (pipStarted || startPending) didStopPiP();
               return;
             }
-            if (closeAttempts >= 50) {
+            if (closeAttempts >= 100) {
               send('辅助 PiP 关闭超时，请点关闭重试');
               return;
             }
@@ -217,9 +219,10 @@ struct IslandRefreshPiPPreview: UIViewRepresentable {
           }
 
           function didStartPiP() {
-            diagnose("启动成功回调");
+            diagnose("确认进入 PiP");
             if (pipStarted) return;
             pipStarted = true;
+            startPending = false;
             clearTimers();
             send('辅助 PiP 已启动');
             if (autoCloseDelay === 0) {
@@ -231,8 +234,9 @@ struct IslandRefreshPiPPreview: UIViewRepresentable {
 
           function didStopPiP() {
             diagnose("退出回调或状态确认");
-            if (!pipStarted) return;
+            if (!pipStarted && !startPending) return;
             pipStarted = false;
+            startPending = false;
             clearTimers();
             send(closedAutomatically ? '辅助 PiP 已自动关闭' : '辅助 PiP 已关闭');
             closedAutomatically = false;
@@ -294,32 +298,45 @@ struct IslandRefreshPiPPreview: UIViewRepresentable {
           video.addEventListener('webkitpresentationmodechanged', () => {
             diagnose('webkitpresentationmodechanged');
             const mode = video.webkitPresentationMode || 'unknown';
-            if (mode === 'picture-in-picture') didStartPiP();
-            else if (pipStarted) didStopPiP();
+            if (mode === 'picture-in-picture') {
+              if (!hasStandardPiPState) didStartPiP();
+            } else if (!isPiPActive() && (pipStarted || startPending)) {
+              didStopPiP();
+            }
           });
-          video.addEventListener('enterpictureinpicture', didStartPiP);
+          video.addEventListener('enterpictureinpicture', event => {
+            const size = event.pictureInPictureWindow;
+            diagnose(`enterpictureinpicture window=${size?.width ?? 'unknown'}x${size?.height ?? 'unknown'}`);
+            didStartPiP();
+          });
           video.addEventListener('leavepictureinpicture', didStopPiP);
 
           document.getElementById('start').addEventListener('click', () => {
             diagnose('点击启动');
-            if (pipStarted) return;
+            if (pipStarted || startPending || isPiPActive()) return;
             clearTimers();
+            closeAttempts = 0;
+            startPending = true;
             closedAutomatically = false;
+            startCheckTimer = setTimeout(() => {
+              diagnose('等待进入 PiP 超时');
+              if (document.pictureInPictureElement === video) {
+                didStartPiP();
+                return;
+              }
+              send('未收到 PiP 进入确认，正在清理启动请求');
+              closePiP();
+            }, 8000);
             video.play().catch(error => send(`视频播放失败：${String(error)}`));
             if (typeof video.webkitSetPresentationMode === 'function' &&
                 typeof video.webkitSupportsPresentationMode === 'function' &&
                 video.webkitSupportsPresentationMode('picture-in-picture')) {
               try {
                 send('已请求启动辅助 PiP');
-                startCheckTimer = setTimeout(() => {
-                  diagnose('启动后核对');
-                  if (video.webkitPresentationMode !== 'picture-in-picture') {
-                    send('系统未进入辅助 PiP');
-                  }
-                }, 3000);
                 video.webkitSetPresentationMode('picture-in-picture');
                 return;
               } catch (error) {
+                startPending = false;
                 clearTimers();
                 send(`PiP 启动失败：${String(error)}`);
                 return;
@@ -331,8 +348,14 @@ struct IslandRefreshPiPPreview: UIViewRepresentable {
                 .then(() => {
                   if (document.pictureInPictureElement === video) didStartPiP();
                 })
-                .catch(error => send(`PiP 启动失败：${String(error)}`));
+                .catch(error => {
+                  startPending = false;
+                  clearTimers();
+                  send(`PiP 启动失败：${String(error)}`);
+                });
             } else {
+              startPending = false;
+              clearTimers();
               send('当前 WebKit 没有 PiP 媒体接口');
             }
           });
