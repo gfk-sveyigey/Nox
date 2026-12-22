@@ -5,7 +5,7 @@ import WebKit
 import NoxCore
 
 
-/// 单个 `.noxplugin` 的 JavaScript 运行时。
+/// 单个 `.nxp` 的 JavaScript 运行时。
 ///
 /// 插件代码运行在独立的隐藏 `WKWebView` 中；页面 DOM / Cookie / 网络请求
 /// 全部通过消息桥交回原生执行。这样插件死循环只会影响自己的 WebContent 进程。

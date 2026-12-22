@@ -98,11 +98,16 @@
         <dict>
             <key>CFBundleTypeName</key>
             <string>Nox Plugin</string>
+            <key>CFBundleTypeIconFiles</key>
+            <array>
+                <string>NoxPluginIcon64</string>
+                <string>NoxPluginIcon320</string>
+            </array>
             <key>CFBundleTypeRole</key>
             <string>Viewer</string>
             <key>CFBundleTypeExtensions</key>
             <array>
-                <string>noxplugin</string>
+                <string>nxp</string>
             </array>
             <key>LSHandlerRank</key>
             <string>Owner</string>
@@ -125,13 +130,14 @@
             </array>
             <key>UTTypeIconFiles</key>
             <array>
-                <string>AppIcon</string>
+                <string>NoxPluginIcon64</string>
+                <string>NoxPluginIcon320</string>
             </array>
             <key>UTTypeTagSpecification</key>
             <dict>
                 <key>public.filename-extension</key>
                 <array>
-                    <string>noxplugin</string>
+                    <string>nxp</string>
                 </array>
                 <key>public.mime-type</key>
                 <string>application/x-nox-plugin</string>

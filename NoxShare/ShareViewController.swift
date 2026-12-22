@@ -10,7 +10,7 @@ final class ShareViewController: UIViewController {
     private enum SharedPayload {
         case web(URL)
         case plugin([Data])
-        /// 分享的是文件，但后缀不是 `.noxplugin`。
+        /// 分享的是文件，但后缀不是 `.nxp`。
         case invalidFile
         /// 看起来是插件文件，但没能读取内容。
         case unreadablePlugin
@@ -80,7 +80,7 @@ final class ShareViewController: UIViewController {
                 case .invalidFile:
                     self.showFailure(
                         message: NSLocalizedString(
-                            "这个文件不是 Nox 插件。请分享 .noxplugin 插件文件，或网页链接。",
+                            "这个文件不是 Nox 插件。请分享 .nxp 插件文件，或网页链接。",
                             comment: "Share extension non-plugin file"
                         )
                     )
@@ -137,7 +137,7 @@ final class ShareViewController: UIViewController {
         }
     }
 
-    /// 分享面板可能把 `.noxplugin` 提供成文件 URL、自定义 UTI 或纯文本。
+    /// 分享面板可能把 `.nxp` 提供成文件 URL、自定义 UTI 或纯文本。
     /// 优先看文件名后缀；没有文件名时再用插件头兜底，普通网页文本不会被误判。
     private func loadPluginData(from providers: [NSItemProvider], completion: @escaping ([Data]?) -> Void) {
         var results: [Data] = []
@@ -280,7 +280,7 @@ final class ShareViewController: UIViewController {
     }
 
     private func isPluginName(_ name: String?) -> Bool {
-        name?.lowercased().hasSuffix(".noxplugin") == true
+        name?.lowercased().hasSuffix(".nxp") == true
     }
 
     private func fileData(at url: URL) -> Data? {

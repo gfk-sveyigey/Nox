@@ -43,6 +43,9 @@
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		E10000010000000000000002 /* Nox */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
+			explicitFolders = (
+				Resources/BuiltinPlugins,
+			);
 			path = Nox;
 			sourceTree = "<group>";
 		};

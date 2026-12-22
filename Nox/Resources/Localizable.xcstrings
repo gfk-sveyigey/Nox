@@ -4241,12 +4241,12 @@
         "ko" : { "stringUnit" : { "state" : "translated", "value" : "파일 코디네이터가 읽을 수 있는 플러그인 사본을 반환하지 않았습니다." } }
       }
     },
-    "不是有效的 .noxplugin 文件。" : {
+    "不是有效的 .nxp 文件。" : {
       "localizations" : {
-        "de" : { "stringUnit" : { "state" : "translated", "value" : "Keine gültige .noxplugin-Datei." } },
-        "en" : { "stringUnit" : { "state" : "translated", "value" : "Not a valid .noxplugin file." } },
-        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Fichier .noxplugin non valide." } },
-        "ko" : { "stringUnit" : { "state" : "translated", "value" : "유효한 .noxplugin 파일이 아닙니다." } }
+        "de" : { "stringUnit" : { "state" : "translated", "value" : "Keine gültige .nxp-Datei." } },
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Not a valid .nxp file." } },
+        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Fichier .nxp non valide." } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "유효한 .nxp 파일이 아닙니다." } }
       }
     },
     "插件路径不是普通文件。" : {

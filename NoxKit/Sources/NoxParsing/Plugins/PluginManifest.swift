@@ -2,7 +2,7 @@ import Foundation
 import NoxCore
 
 
-/// `.noxplugin` 文件头里的元数据。
+/// `.nxp` 文件头里的元数据。
 ///
 /// 站点匹配完全由这里完成，App 不需要为了判断 `canHandle` 而启动插件运行时。
 struct PluginManifest: Decodable {

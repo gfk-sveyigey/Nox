@@ -18,7 +18,7 @@ public struct PluginDetails {
 
 /// 单个视频站点的解析规则。
 ///
-/// 新增站点优先写 `.noxplugin`，由注册表自动发现；只有确实需要原生能力时
+/// 新增站点优先写 `.nxp`，由注册表自动发现；只有确实需要原生能力时
 /// 才实现本协议并加入 `VideoSiteParserRegistry.makeParsers()`。
 /// 两种方式都不需要改动 `VideoParser`、`VideoBrowserView` 等调用方。
 @MainActor
@@ -63,7 +63,7 @@ extension VideoSiteParser {
     /// 普通站点默认优先级；需要覆盖其它解析器的插件可在 manifest 里声明更高值。
     public var priority: Int { 0 }
 
-    /// 是否是随 App 包分发、但由 `.noxplugin` 加载的插件。
+    /// 是否是随 App 包分发、但由 `.nxp` 加载的插件。
     public var isBundledPlugin: Bool { false }
 
     /// 是否是用户从文件导入、存放在沙箱里的插件。

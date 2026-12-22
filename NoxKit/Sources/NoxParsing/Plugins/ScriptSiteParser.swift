@@ -9,7 +9,7 @@ enum PluginOrigin: Equatable {
 }
 
 
-/// 把单文件 `.noxplugin` 适配成现有的 `VideoSiteParser`。
+/// 把单文件 `.nxp` 适配成现有的 `VideoSiteParser`。
 @MainActor
 final class ScriptSiteParser: VideoSiteParser {
     private let package: PluginPackage

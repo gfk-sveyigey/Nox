@@ -6,11 +6,11 @@
 >
 > 未实现：签名校验、插件市场 / 自动更新。
 >
-> 本文定义单文件 `.noxplugin` 的格式、站点匹配规则、JavaScript API、安装 / 更新 / 删除流程和安全边界。实现前可以继续调整字段，但已经写入插件的字段应尽量保持向后兼容。
+> 本文定义单文件 `.nxp` 的格式、站点匹配规则、JavaScript API、安装 / 更新 / 删除流程和安全边界。实现前可以继续调整字段，但已经写入插件的字段应尽量保持向后兼容。
 
 ## 1. 目标
 
-- 一个 `.noxplugin` 文件就是一个完整插件
+- 一个 `.nxp` 文件就是一个完整插件
 - 插件包含元数据、匹配规则、权限声明、解析代码和可选签名
 - 用户可以通过「文件」App 或分享菜单导入
 - 导入 / 删除后立即生效，不需要重启 App
@@ -30,7 +30,7 @@
 
 | 项目 | 规定 |
 |---|---|
-| 扩展名 | `.noxplugin` |
+| 扩展名 | `.nxp` |
 | 编码 | UTF-8，允许带 BOM |
 | 文件大小 | 不超过 512 KiB |
 | 元数据大小 | 不超过 32 KiB |
@@ -410,19 +410,19 @@ App 会把它转换成解析失败提示，并记录到日志。不要返回 `nu
 
 入口有四个：
 
-1. 「文件」App / AirDrop 中用 Nox 打开 `.noxplugin`
+1. 「文件」App / AirDrop 中用 Nox 打开 `.nxp`
 2. 其他 App 的「用 Nox 打开」/「拷贝到 Nox」
 3. 「设置 → 解析来源 → 右上角菜单 → 导入插件」
-4. 系统分享面板选择 Nox；Share Extension 识别 `.noxplugin` 文件后把插件写入 App Group 收件箱，并立即唤起 Nox 自动导入。非插件文件会被明确拒绝
+4. 系统分享面板选择 Nox；Share Extension 识别 `.nxp` 文件后把插件写入 App Group 收件箱，并立即唤起 Nox 自动导入。非插件文件会被明确拒绝
 
 安装流程：
 
-1. 识别插件：优先看 `.noxplugin` 后缀；系统提供的无后缀临时副本则按 `/* ==NoxPlugin==` 元数据头识别
+1. 识别插件：优先看 `.nxp` 后缀；系统提供的无后缀临时副本则按 `/* ==NoxPlugin==` 元数据头识别
 2. 在安全作用域内通过 `NSFileCoordinator` 读取文件
 3. 校验文件大小（≤ 512 KiB）、UTF-8 编码、元数据头、JSON 字段、`apiVersion`、`minAppVersion`、权限和域名 / 正则规则
 4. 用 JavaScriptCore `new Function(source)` 编译脚本体，检查语法；**不执行插件代码**
 5. 检查同 `id` 是否已有用户导入版本或包内版本；有则弹出确认框，用户确认后才继续
-6. 原子写入 `Application Support/Nox/Plugins/<id>.noxplugin`
+6. 原子写入 `Application Support/Nox/Plugins/<id>.nxp`
 7. 重新扫描注册表，「解析来源」列表与当前浏览页立即刷新
 8. 若文件来自系统 `Documents/Inbox` 临时副本，安装成功后删除该副本
 
@@ -450,7 +450,7 @@ App 会把它转换成解析失败提示，并记录到日志。不要返回 `nu
 
 ### 8.3 删除
 
-- 用户导入的版本：删除 `Application Support/Nox/Plugins/<id>.noxplugin`
+- 用户导入的版本：删除 `Application Support/Nox/Plugins/<id>.nxp`
 - 只有包内版本时：把 `id` 写入 `Nox.hiddenBundledPlugins`，从本机解析来源中隐藏；App 包在运行期不可写，因此不会修改 IPA
 - 删除导入版本时，如果包内存在同 ID 插件，也会一并隐藏，不会自动恢复
 - 销毁对应运行时
@@ -464,8 +464,8 @@ App 会把它转换成解析失败提示，并记录到日志。不要返回 `nu
 
 ### 8.3.1 导出
 
-- 用户导入的版本优先导出 `Application Support/Nox/Plugins/<id>.noxplugin`
-- 没有导入版本时，从 App 包内复制对应的 `.noxplugin` 到临时目录再分享
+- 用户导入的版本优先导出 `Application Support/Nox/Plugins/<id>.nxp`
+- 没有导入版本时，从 App 包内复制对应的 `.nxp` 到临时目录再分享
 - 导出不会修改注册表、启用状态或插件文件
 
 ### 8.4 启用 / 禁用
@@ -511,8 +511,8 @@ App 会把它转换成解析失败提示，并记录到日志。不要返回 `nu
 
 完整文件见：
 
-- [`examples/example-site.noxplugin`](examples/example-site.noxplugin)
-- [`examples/pornhub.noxplugin`](examples/pornhub.noxplugin)
+- [`examples/example-site.nxp`](examples/example-site.nxp)
+- [`examples/pornhub.nxp`](examples/pornhub.nxp)
 
 最小结构：
 
@@ -550,7 +550,7 @@ Nox.register({
 
 ## 13. MVP 验收标准
 
-- 可以导入一个 `.noxplugin` 文件
+- 可以导入一个 `.nxp` 文件
 - 导入前不执行插件代码
 - 导入后出现在「解析来源」列表
 - 可以启用 / 禁用 / 删除

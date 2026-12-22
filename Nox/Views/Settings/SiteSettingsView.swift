@@ -384,7 +384,7 @@ struct SiteSettingsView: View {
             return (L("内置通用嗅探"), "dot.radiowaves.left.and.right")
         }
 
-        // 所有单文件 .noxplugin 都按插件展示。小字优先显示版本号和
+        // 所有单文件 .nxp 都按插件展示。小字优先显示版本号和
         // description；两者都缺失时才回落到来源说明，避免出现空行。
         if parser.isImportedPlugin || parser.isBundledPlugin {
             var parts: [String] = []
