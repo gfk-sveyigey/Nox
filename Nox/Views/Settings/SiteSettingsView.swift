@@ -335,7 +335,8 @@ struct SiteSettingsView: View {
         // 等长按菜单的收起动画开始后再弹分享面板，避免 UIKit 报
         // "presenting while a presentation is in progress"。
         DispatchQueue.main.async {
-            SharePresenter.present(items: [PluginShareItemSource(url: url)])
+            // 直接分享实际的 .nxp 文件 URL，由系统展示文件预览和分享操作。
+            SharePresenter.present(items: [url])
         }
     }
 
