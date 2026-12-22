@@ -46,7 +46,7 @@
 			<key>UTTypeIdentifier</key>
 			<string>com.aholic.nox.plugin</string>
 			<key>UTTypeDescription</key>
-			<string>Nox Plugin</string>
+			<string>Nox NXP Plugin</string>
 			<key>UTTypeConformsTo</key>
 			<array>
 				<string>public.data</string>

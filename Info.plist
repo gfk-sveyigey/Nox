@@ -97,11 +97,10 @@
     <array>
         <dict>
             <key>CFBundleTypeName</key>
-            <string>Nox Plugin</string>
+            <string>Nox NXP Plugin</string>
             <key>CFBundleTypeIconFiles</key>
             <array>
-                <string>NoxPluginIcon64</string>
-                <string>NoxPluginIcon320</string>
+                <string>NoxPluginIcon</string>
             </array>
             <key>CFBundleTypeRole</key>
             <string>Viewer</string>
@@ -123,15 +122,14 @@
             <key>UTTypeIdentifier</key>
             <string>com.aholic.nox.plugin</string>
             <key>UTTypeDescription</key>
-            <string>Nox Plugin</string>
+            <string>Nox NXP Plugin</string>
             <key>UTTypeConformsTo</key>
             <array>
                 <string>public.data</string>
             </array>
             <key>UTTypeIconFiles</key>
             <array>
-                <string>NoxPluginIcon64</string>
-                <string>NoxPluginIcon320</string>
+                <string>NoxPluginIcon</string>
             </array>
             <key>UTTypeTagSpecification</key>
             <dict>
