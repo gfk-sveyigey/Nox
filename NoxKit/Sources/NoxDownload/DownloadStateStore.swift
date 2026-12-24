@@ -29,6 +29,7 @@ public protocol DownloadStateStore: AnyObject {
     var auxiliaryPictureInPictureEnabled: Bool { get set }
     var keepAliveLifetime: KeepAliveLifetime { get set }
     var pipCoexistenceFallback: PiPCoexistenceFallback { get set }
+    var pipFloatingButtonEnabled: Bool { get set }
     var pipWindowHeight: Double { get set }
     var verboseLogging: Bool { get set }
 

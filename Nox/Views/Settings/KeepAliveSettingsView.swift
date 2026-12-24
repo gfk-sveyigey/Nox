@@ -38,8 +38,15 @@ struct KeepAliveSettingsView: View {
                     .disabled(!appState.customLiveActivityEnabled)
                 }
 
-                // 只有画中画才有悬浮窗，其它保活方式下这个滑块没有意义。
                 if appState.keepAliveMode == .pictureInPicture {
+                    Toggle(L("以悬浮按钮显示"), isOn: Binding(
+                        get: { appState.pipFloatingButtonEnabled },
+                        set: { manager.setPiPFloatingButtonEnabled($0) }
+                    ))
+                }
+
+                // 只有画中画才有悬浮窗，其它保活方式下这个滑块没有意义。
+                if appState.keepAliveMode == .pictureInPicture, !appState.pipFloatingButtonEnabled {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
                             Text(L("画中画窗口大小"))
@@ -62,7 +69,7 @@ struct KeepAliveSettingsView: View {
             } footer: {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(appState.keepAliveMode.detail)
-                    if appState.keepAliveMode == .pictureInPicture {
+                    if appState.keepAliveMode == .pictureInPicture, !appState.pipFloatingButtonEnabled {
                         Text(L("拖动到最左即最小：窗口高 0.1pt，视觉隐藏、不影响操作；越往右窗口越大。"))
                     }
                 }

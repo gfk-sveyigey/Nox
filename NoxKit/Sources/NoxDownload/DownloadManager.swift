@@ -52,6 +52,7 @@ public final class DownloadManager: NSObject, ObservableObject, URLSessionDownlo
 
     /// 后台保活：有活跃下载时启动，全部结束 / 取消时停止。
     let keepAlive: KeepAliveCoordinator
+    private var floatingPiPObservation: AnyCancellable?
     var keepAliveObservation: AnyCancellable?
     /// 下载记录状态变化的兜底观察：任何状态迁移都会触发一次队列对齐。
     var recordObservation: AnyCancellable?
@@ -224,6 +225,13 @@ public final class DownloadManager: NSObject, ObservableObject, URLSessionDownlo
         keepAlive.piPCoexistenceFallback = store.pipCoexistenceFallback
         keepAlive.lifetime = store.keepAliveLifetime
         keepAlive.pipWindowHeight = store.pipWindowHeight
+        keepAlive.pipFloatingButtonEnabled = store.pipFloatingButtonEnabled
+        floatingPiPObservation = store.downloadsPublisher.combineLatest($transfers)
+            .throttle(for: .milliseconds(500), scheduler: DispatchQueue.main, latest: true)
+            .sink { [weak self] _ in
+                Task { @MainActor in self?.refreshFloatingPiP() }
+            }
+        refreshFloatingPiP()
         keepAlive.allowsSilentAudioFallback = store.keepAliveSilentAudioFallback
         keepAlive.notificationsEnabled = store.keepAliveNotifications
 
@@ -334,6 +342,7 @@ public final class DownloadManager: NSObject, ObservableObject, URLSessionDownlo
         let usedBackgroundHLS = store.keepAliveMode.usesBackgroundHLSSegments
         store.keepAliveMode = mode
         store.persist()
+        refreshFloatingPiP()
         keepAlive.preferredMode = mode
 
         // 普通文件会话或 HLS 分片会话不能中途互换，切换时重启当前任务，
@@ -378,6 +387,7 @@ public final class DownloadManager: NSObject, ObservableObject, URLSessionDownlo
     public func setShowsTaskNames(_ enabled: Bool) {
         store.showsTaskNames = enabled
         store.persist()
+        refreshFloatingPiP()
     }
 
     /// 设置页切换自定义灵动岛 / 实时活动。
@@ -410,6 +420,49 @@ public final class DownloadManager: NSObject, ObservableObject, URLSessionDownlo
         store.keepAliveLifetime = lifetime
         store.persist()
         keepAlive.lifetime = lifetime
+    }
+
+    public func setPiPFloatingButtonEnabled(_ enabled: Bool) {
+        store.pipFloatingButtonEnabled = enabled
+        store.persist()
+        keepAlive.pipFloatingButtonEnabled = enabled
+        refreshFloatingPiP()
+    }
+
+    private func refreshFloatingPiP() {
+        guard store.pipFloatingButtonEnabled, store.keepAliveMode == .pictureInPicture else { return }
+        let active = store.downloads.filter { $0.status == .downloading || $0.status == .queued }
+        let downloading = active.filter { $0.status == .downloading }
+        var speed: Double = 0
+        var received: Int64 = 0
+        var knownReceived: Int64 = 0
+        var knownTotal: Int64 = 0
+        var hasUnknownSize = false
+        for record in active {
+            let stats = transfers[record.id]
+            let bytes = max(0, stats?.bytesReceived ?? record.receivedBytes ?? 0)
+            let total = max(stats?.totalBytes ?? 0, record.totalBytes ?? 0)
+            received += bytes
+            if total > 0 {
+                knownTotal += total
+                knownReceived += min(bytes, total)
+            } else {
+                hasUnknownSize = true
+            }
+            if record.status == .downloading { speed += max(0, stats?.bytesPerSecond ?? 0) }
+        }
+        let progress = knownTotal > 0 && !hasUnknownSize
+            ? (Double(knownReceived) / Double(knownTotal)).formatted(.percent.locale(AppLocale.current))
+            : "—"
+        keepAlive.updateFloatingPiP(
+            speed: TransferStats(bytesPerSecond: speed).speedText,
+            active: active.count,
+            downloading: downloading.count,
+            queued: active.count - downloading.count,
+            size: TransferStats(bytesReceived: received, totalBytes: hasUnknownSize ? 0 : knownTotal).sizeText,
+            progress: progress,
+            filename: store.showsTaskNames ? (downloading.first ?? active.first)?.displayFilename : nil
+        )
     }
 
     /// 设置页调节「画中画窗口大小」（高度，pt）。
