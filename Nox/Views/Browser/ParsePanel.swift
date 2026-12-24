@@ -42,6 +42,12 @@ extension VideoBrowserView {
                         }
                     }
                     .listStyle(.plain)
+                } else if parsedVideo != nil {
+                    ContentUnavailableView(
+                        L("没有找到视频"),
+                        systemImage: "video.slash",
+                        description: Text(L("当前页面没有可下载的视频地址。"))
+                    )
                 } else {
                     ContentUnavailableView(
                         L("解析失败"),
@@ -54,9 +60,12 @@ extension VideoBrowserView {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(L("关闭")) {
+                    Button {
                         showParseSheet = false
+                    } label: {
+                        Image(systemName: "xmark")
                     }
+                    .accessibilityLabel(L("关闭"))
                 }
 
                 // 解析失败或结果过期时，不必退回页面重开面板，直接在这里重试。

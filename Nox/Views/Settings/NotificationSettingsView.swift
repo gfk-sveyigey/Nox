@@ -61,6 +61,8 @@ struct NotificationSettingsView: View {
                         SettingsPickerOption(value: false, title: L("仅提示完成"))
                     ]
                 )
+            } footer: {
+                Text(L("使用画中画保活时，实时活动可能不会显示在灵动岛上。遇到这种情况，请在其他 App 中启动一个画中画窗口，再查看灵动岛。"))
             }
         }
         .navigationTitle(L("推送通知"))

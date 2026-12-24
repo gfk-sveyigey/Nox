@@ -30,7 +30,7 @@
 
 - 单文件插件规范（草案）：[`docs/PLUGIN_SPEC.md`](docs/PLUGIN_SPEC.md)
 - 解析规则按站点实现，通过注册表按 URL 匹配，`VideoBrowserView` 等调用方无需改动
-- 当前内置：YouTube（原生）、Pornhub / Pornhub Premium（`Nox/Resources/pornhub.noxplugin`）、18AV（`Nox/Resources/18av.noxplugin`）；包内插件启动时自动加载，用户也可以从「文件」App、AirDrop、其他 App 的「用 Nox 打开」或系统分享面板导入 `.noxplugin`，导入后立即出现在解析来源并生效。导入时会校验扩展名、大小、UTF-8、元数据与 JavaScript 语法，但不会执行插件代码
+- 当前内置：YouTube（原生）、Pornhub / Pornhub Premium（`Nox/Resources/BuiltinPlugins/pornhub.nxp`）、18AV（`Nox/Resources/BuiltinPlugins/18av.nxp`）；包内插件启动时自动加载，用户也可以从「文件」App、AirDrop、其他 App 的「用 Nox 打开」或系统分享面板导入 `.nxp`，导入后立即出现在解析来源并生效。导入时会校验扩展名、大小、UTF-8、元数据与 JavaScript 语法，但不会执行插件代码
 - YouTube 走「页面播放器数据 → InnerTube」多来源尝试：页面把播放器数据压缩成直链字段回传；被风控（「确认你不是聊天机器人」）或被判「视频无法播放」时自动改用 Android VR / iOS / TV / WEB 客户端再试，任一来源拿到直链即可；WebView 使用完整的移动版 Safari UA，WEB 客户端请求带上 `SAPISIDHASH`（由页面 Cookie 算出），保证「已登录」状态被 YouTube 认到；每个来源的结果都会写进日志页（`youtube source …`），失败原因在解析面板里也会区分「被拦」「需要签名解密」「无数据」
 - 每个站点在「设置 → 解析来源」里有独立开关；关闭后该站点的页面无法解析，解析入口不再出现。列表顺序就是匹配优先级，可拖动调整；所有单文件插件（包括随 App 分发的 Pornhub）都支持长按导出 / 删除，内置插件删除后只是从本机隐藏，可在右上角菜单恢复
 - 通用兜底解析器在界面里直接显示为 Sniffer
@@ -75,14 +75,14 @@
 
 ### 外部链接与分享扩展
 
-- **从分享面板接收**：`NoxShare` Share Extension 支持网页 URL、网页、纯文本链接以及文件附件。普通链接会生成 `nox://open?url=...` 切回宿主 App 直接加载；文件附件则按 `.noxplugin` 后缀判断，是插件就压缩编码进 `nox://import-plugin` 自动导入，不是插件会明确提示，不会误当网页链接处理。
+- **从分享面板接收**：`NoxShare` Share Extension 支持网页 URL、网页、纯文本链接以及文件附件。普通链接会生成 `nox://open?url=...` 切回宿主 App 直接加载；文件附件则按 `.nxp` 后缀判断，是插件就压缩编码进 `nox://import-plugin` 自动导入，不是插件会明确提示，不会误当网页链接处理。
 - **通过 URL Scheme 接收**：主 App 的 `Info.plist` 注册了 `nox`。网页地址需要作为 `url` 查询参数传入，并进行百分号编码：
 
 ```text
 nox://open?url=https%3A%2F%2Fexample.com%2Fwatch%3Fv%3D1
 ```
 
-在快捷指令中，可直接用「URL」动作构造上述地址，再用「打开 URL」动作启动 Nox。收到网页链接后会切换到浏览标签页并加载网页；普通文件链接仍走既有的 `.noxplugin` 导入流程。
+在快捷指令中，可直接用「URL」动作构造上述地址，再用「打开 URL」动作启动 Nox。收到网页链接后会切换到浏览标签页并加载网页；普通文件链接仍走既有的 `.nxp` 导入流程。
 
 > Apple 没有向 Share Extension 开放官方的「打开宿主 App」API。这里先调用 `NSExtensionContext.open(_:)`，失败时使用 responder chain 兼容路径；两条路径都不可用时会把链接复制到剪贴板并提示手动打开。该兼容路径适合自签 / 侧载构建，若计划上架 App Store 需要重新评估。
 
@@ -108,8 +108,7 @@ nox://open?url=https%3A%2F%2Fexample.com%2Fwatch%3Fv%3D1
 │   ├── Resources/
 │   │   ├── Localizable.xcstrings   # 字符串目录（5 种语言）
 │   │   ├── MediaSniffer.js         # 页面嗅探脚本
-│   │   ├── pornhub.noxplugin       # Pornhub 单文件插件（运行时加载）
-│   │   ├── 18av.noxplugin          # 18AV 单文件插件（运行时加载）
+│   │   ├── BuiltinPlugins/        # 内置 .nxp，打包时保留目录（App 包内 BuiltinPlugins/）
 │   │   └── Assets.xcassets/        # AppIcon 与设置页预览图
 │   └── Views/                      # Browser / Downloads / History / Settings / Sniffer
 ├── NoxShare/
@@ -120,7 +119,7 @@ nox://open?url=https%3A%2F%2Fexample.com%2Fwatch%3Fv%3D1
 │   └── Sources/
 │       ├── NoxCore/                # 模型、日志、本地化、存储路径
 │       ├── NoxParsing/
-│       │   ├── Plugins/            # .noxplugin 解析、校验、运行时与 Bridge
+│       │   ├── Plugins/            # .nxp 解析、校验、运行时与 Bridge
 │       │   ├── Sniffer/            # 通用嗅探
 │       │   ├── YouTube/            # YouTube 原生解析
 │       │   └── VideoSiteParser*.swift
@@ -200,9 +199,9 @@ plutil -p "$APP/Info.plist" | grep -E "CFBundleDisplayName|CFBundleIdentifier"
 graph LR
     V[VideoBrowserView] --> P[VideoParser<br/>WKWebView 宿主 + 调度]
     P --> R[VideoSiteParserRegistry]
-    R --> A["pornhub.noxplugin<br/>ScriptSiteParser"]
+    R --> A["pornhub.nxp<br/>ScriptSiteParser"]
     R --> Y[YouTubeParser]
-    R -.-> B["用户导入的 .noxplugin"]
+    R -.-> B["用户导入的 .nxp"]
     A --> RT[PluginRuntime<br/>隐藏 WKWebView]
     RT --> C[WebPageContext / 原生 Bridge<br/>page.eval / cookies / http]
 ```
@@ -213,8 +212,10 @@ graph LR
 
 优先写单文件插件，不需要改 Swift 工程：
 
-1. 按 [`docs/PLUGIN_SPEC.md`](docs/PLUGIN_SPEC.md) 写一个 `.noxplugin`
-2. 把文件放进 `Nox/Resources/`（`.noxplugin` 会自动作为资源拷贝进 App），或直接发给用户从「文件」App 导入
+1. 按 [`docs/PLUGIN_SPEC.md`](docs/PLUGIN_SPEC.md) 写一个 `.nxp`
+2. 先通过 Nox 导出为加密的 `.nxp`，再把文件放进 `Nox/Resources/BuiltinPlugins/`（Xcode 按文件夹拷贝到 App 包内的 `BuiltinPlugins/`，不会散落在包根目录），或直接发给用户从「文件」App 导入
+   注意：系统的 `PlugIns/` 用于存放 `.appex` 扩展，与内置脚本插件目录分开。
+   内置资源与导入后的沙箱文件均以密文保存，加载时在内存解密；导入、加载及导出均只支持加密格式，不再兼容旧版明文插件。
 3. 包内插件启动时由 `BundledPluginLoader` 加载；用户插件由 `PluginStore` 校验后保存到沙箱并触发表刷新，设置页与解析调度自动出现该站点
 
 只有确实需要原生能力（例如 YouTube 的 InnerTube 多来源与签名解密）时才新增 `VideoSiteParser` 实现，并加入 `VideoSiteParserRegistry`。

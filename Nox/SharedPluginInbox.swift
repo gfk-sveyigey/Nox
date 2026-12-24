@@ -34,7 +34,7 @@ enum SharedPluginInbox {
             return []
         }
         return urls
-            .filter { $0.pathExtension.lowercased() == "noxplugin" }
+            .filter { $0.pathExtension.lowercased() == "nxp" }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
     }
 

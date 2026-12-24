@@ -30,13 +30,18 @@ extension DownloadManager {
         url: URL,
         referer: URL?,
         cookieHeader: String?,
-        allowsCellularAccess: Bool
+        allowsCellularAccess: Bool,
+        requestHeaders: [String: String] = [:],
+        allowsHTMLResponse: Bool = false
     ) async -> ProbeResult {
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.allowsCellularAccess = allowsCellularAccess
-        request.setValue("bytes=0-0", forHTTPHeaderField: "Range")
         request.setValue("video/*,*/*;q=0.8", forHTTPHeaderField: "Accept")
+        for (name, value) in requestHeaders {
+            request.setValue(value, forHTTPHeaderField: name)
+        }
+        request.setValue("bytes=0-0", forHTTPHeaderField: "Range")
         // URLSession.shared 带本地缓存，命中旧响应会让探测结论失真
         request.cachePolicy = .reloadIgnoringLocalCacheData
 
@@ -65,7 +70,7 @@ extension DownloadManager {
 
             // 200 却返回网页：多半是登录态失效后的跳转页，同样不能当视频保存
             let contentType = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
-            if contentType.contains("text/html") {
+            if contentType.contains("text/html"), !allowsHTMLResponse {
                 return ProbeResult(
                     supportsRanges: false,
                     totalBytes: nil,

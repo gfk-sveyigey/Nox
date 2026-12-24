@@ -15,16 +15,35 @@ public final class KeepAliveCoordinator: ObservableObject {
     @Published private(set) var activeMode: KeepAliveMode = .off
     /// 最近一次失败原因，用于设置页提示。
     @Published private(set) var lastError: String?
+    /// PiP 真正进入激活状态的事件。Live Activity 用它等待 PiP 完成启动。
+    @Published private(set) var pictureInPictureStartGeneration: Int = 0
 
     /// 当前实际生效的保活方式（跨模块只读入口）。
     public var currentMode: KeepAliveMode {
         activeMode
     }
 
+    /// PiP 控制器当前是否已由系统显示。
+    public var isPictureInPictureDisplaying: Bool {
+        pictureInPicture.isDisplaying
+    }
+
+    /// 当前任务正在等待 PiP 启动完成，Live Activity 应暂缓创建。
+    public var isWaitingForPictureInPictureStart: Bool {
+        guard preferredMode == .pictureInPicture, keepAliveNeeded else { return false }
+        guard activeMode == .off || activeMode == .pictureInPicture else { return false }
+        return !pictureInPicture.isDisplaying
+    }
+
     /// 当前实际生效保活方式的变化。Live Activity 用它判断何时让位给
     /// 系统为「持续处理」自动展示的活动。
     public var modePublisher: AnyPublisher<KeepAliveMode, Never> {
         $activeMode.eraseToAnyPublisher()
+    }
+
+    /// PiP 已真正启动的事件。
+    public var pictureInPictureStartedPublisher: AnyPublisher<Void, Never> {
+        $pictureInPictureStartGeneration.dropFirst().map { _ in () }.eraseToAnyPublisher()
     }
 
     /// 用户偏好的保活方式。
@@ -39,6 +58,14 @@ public final class KeepAliveCoordinator: ObservableObject {
                 return
             }
             fallbackMode = nil
+            reconcile()
+        }
+    }
+
+    public var auxiliaryPictureInPictureEnabled = false {
+        didSet {
+            guard auxiliaryPictureInPictureEnabled != oldValue else { return }
+            resetAuxiliaryPictureInPicture()
             reconcile()
         }
     }
@@ -122,6 +149,12 @@ public final class KeepAliveCoordinator: ObservableObject {
 
     private let silentAudio = SilentAudioKeepAlive()
     private let pictureInPicture = PictureInPictureKeepAlive()
+    private let auxiliaryPictureInPicture = AuxiliaryPictureInPicture()
+    // Process-local attempt budget. Task and settings changes must not reset it.
+    private var auxiliaryAttemptedSinceLaunch = false
+    private var auxiliaryPreparedForTasks = false
+    private var auxiliaryStartPending = false
+    private var auxiliaryGeneration = 0
     private var hasActiveTasks = false
     /// 当前临时的降级策略；回到前台或用户切换偏好后清除。
     private var fallbackMode: KeepAliveMode?
@@ -131,6 +164,7 @@ public final class KeepAliveCoordinator: ObservableObject {
     public var lifetime: KeepAliveLifetime = .followTasks {
         didSet {
             guard lifetime != oldValue else { return }
+            resetAuxiliaryPictureInPicture()
             reconcile()
         }
     }
@@ -156,6 +190,13 @@ public final class KeepAliveCoordinator: ObservableObject {
         // 回调可能来自非主线程（音频中断通知等），显式跳回主线程再改状态。
         silentAudio.onInterruption = { [weak self] in
             Task { @MainActor in self?.handleInterruption() }
+        }
+        pictureInPicture.onDidStart = { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                self.pictureInPictureStartGeneration &+= 1
+                self.verboseLog("PiP didStart 已发布 · generation=\(self.pictureInPictureStartGeneration)")
+            }
         }
         pictureInPicture.onInterruption = { [weak self] in
             Task { @MainActor in self?.handleInterruption() }
@@ -218,6 +259,9 @@ public final class KeepAliveCoordinator: ObservableObject {
         let wasUsingFallback = fallbackMode != nil
         fallbackMode = nil
         guard keepAliveNeeded, preferredMode.startsKeepAlive else { return }
+        if auxiliaryPictureInPictureEnabled, hasActiveTasks, !auxiliaryAttemptedSinceLaunch {
+            reconcile()
+        }
         guard wasUsingFallback || !activeStrategyIsRunning else { return }
         logTransition("foreground recovery", detail: "fallback=\(wasUsingFallback) strategyRunning=\(activeStrategyIsRunning)")
         activeMode = .off
@@ -242,8 +286,46 @@ public final class KeepAliveCoordinator: ObservableObject {
 
     // MARK: - 内部
 
+    private func resetAuxiliaryPictureInPicture() {
+        auxiliaryGeneration += 1
+        auxiliaryStartPending = false
+        auxiliaryPreparedForTasks = false
+        auxiliaryPictureInPicture.stop()
+    }
+
+    /// Returns true only while follow-task PiP must wait for the WebKit entry callback.
+    private func prepareAuxiliaryPictureInPicture() -> Bool {
+        guard auxiliaryPictureInPictureEnabled, preferredMode == .pictureInPicture,
+              targetMode == .pictureInPicture, hasActiveTasks else {
+            if auxiliaryStartPending || auxiliaryPreparedForTasks {
+                resetAuxiliaryPictureInPicture()
+            }
+            return false
+        }
+        let waitsForAuxiliary = lifetime == .followTasks && !pictureInPicture.isLive
+        if auxiliaryStartPending { return waitsForAuxiliary }
+        guard !auxiliaryAttemptedSinceLaunch else { return false }
+        // WKWebView media presentation needs a foreground host. Defer until foreground recovery.
+        guard UIApplication.shared.applicationState == .active else { return waitsForAuxiliary }
+        // Consume before starting, including failures and cancellation.
+        auxiliaryAttemptedSinceLaunch = true
+        auxiliaryStartPending = true
+        auxiliaryGeneration += 1
+        let generation = auxiliaryGeneration
+        auxiliaryPictureInPicture.start(closeAfterStarting: lifetime == .alwaysOn) { [weak self] started in
+            guard let self, self.auxiliaryGeneration == generation else { return }
+            self.auxiliaryStartPending = false
+            self.auxiliaryPreparedForTasks = true
+            self.onLog?("[islandRefresh.pip] 辅助准备完成 · started=\(started) lifetime=\(self.lifetime.rawValue)")
+            // An auxiliary failure must not leave downloads waiting indefinitely for keep-alive.
+            self.reconcile()
+        }
+        return waitsForAuxiliary
+    }
+
     private func reconcile() {
         verboseLog("reconcile · preferred=\(preferredMode.rawValue) active=\(activeMode.rawValue) needed=\(keepAliveNeeded) tasks=\(hasActiveTasks) lifetime=\(lifetime.rawValue) strategyRunning=\(activeStrategyIsRunning)")
+        if prepareAuxiliaryPictureInPicture() { return }
         // 用户把保活方式关掉：彻底销毁画中画基础设施（宿主视图 + 会话）。
         if !preferredMode.startsKeepAlive {
             deactivate()

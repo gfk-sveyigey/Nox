@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import NoxCore
+import NoxParsing
 import NoxDownload
 import NoxState
 
@@ -16,7 +17,10 @@ struct ContentView: View {
     @State private var selectedTab = 0
     @State private var browserURL: URL?
     @State private var browserAllowsMinimization = false
+    @State private var browserHasPage = false
+    @State private var browserUsesGenericSniffer = false
     @State private var browserCanParse = false
+    @State private var browserParseStatus = VideoBrowserView.BrowserParseStatus.idle
     @State private var parseRequest = UUID()
     @State private var taskMenuRequest = UUID()
     @State private var aboutRequest = UUID()
@@ -36,7 +40,13 @@ struct ContentView: View {
         mainTabs
         .modifier(NativeBrowserTabMinimization(enabled: selectedTab == 0 && browserAllowsMinimization))
         .onPreferenceChange(BrowserParseAvailability.self) { browserCanParse = $0 }
+        .onPreferenceChange(BrowserPageAvailability.self) { browserHasPage = $0 }
         .onPreferenceChange(BrowserMinimizationPreference.self) { browserAllowsMinimization = $0 }
+        .onReceive(NotificationCenter.default.publisher(for: .noxOpenWebsite)) { note in
+            guard let url = note.object as? URL else { return }
+            selectedTab = 0
+            browserURL = url
+        }
         .alert(L("提示"), isPresented: Binding(get: { actionNotice != nil }, set: { if !$0 { actionNotice = nil } })) {
             Button(L("确定"), role: .cancel) { actionNotice = nil }
         } message: { Text(actionNotice ?? "") }
@@ -152,11 +162,30 @@ struct ContentView: View {
     }
 
     private var contextActionImage: String {
-        selectedTab == 1 ? "square.grid.2x2" : selectedTab == 2 ? "info.circle" : "dot.radiowaves.left.and.right"
-    }
-
-    private var contextActionEnabled: Bool {
-        true
+        switch selectedTab {
+        case 1:
+            return "square.grid.2x2"
+        case 2:
+            return "info.circle"
+        default:
+            guard browserHasPage else {
+                return "waveform.slash"
+            }
+            if browserUsesGenericSniffer {
+                return appState.isSiteEnabled(SnifferSite.identifier)
+                    ? "dot.radiowaves.left.and.right" : "waveform.slash"
+            }
+            switch browserParseStatus {
+            case .idle, .parsing:
+                return "waveform"
+            case .success:
+                return "waveform.badge.checkmark"
+            case .empty:
+                return "waveform.badge.exclamationmark"
+            case .failure:
+                return "waveform.badge.xmark"
+            }
+        }
     }
 
     private func activateContextAction() {
@@ -166,6 +195,14 @@ struct ContentView: View {
         case 2:
             aboutRequest = UUID()
         default:
+            guard browserHasPage else {
+                actionNotice = L("尚未打开页面")
+                return
+            }
+            if browserUsesGenericSniffer, !appState.isSiteEnabled(SnifferSite.identifier) {
+                actionNotice = L("无可用解析规则")
+                return
+            }
             guard browserAllowsMinimization else {
                 actionNotice = L("当前页面暂无可解析的内容。")
                 return
@@ -190,7 +227,9 @@ struct ContentView: View {
 
     private var browser: some View {
         VideoBrowserView(appState: appState, downloads: downloadManager,
-                         requestedURL: $browserURL, parseRequest: parseRequest)
+                         requestedURL: $browserURL, parseRequest: parseRequest,
+                         browserUsesGenericSniffer: $browserUsesGenericSniffer,
+                         browserParseStatus: $browserParseStatus)
     }
 
     @ViewBuilder
@@ -205,8 +244,12 @@ struct ContentView: View {
                     SettingsView(manager: downloadManager, aboutRequest: aboutRequest)
                 }
                 Tab(value: 3, role: .search) { Color.clear } label: {
-                        Label(contextActionTitle, systemImage: contextActionImage)
+                    Label {
+                        Text(contextActionTitle)
+                    } icon: {
+                        Image(systemName: contextActionImage)
                     }
+                }
             }
             .background(ParseTabAvailability(isEnabled: true) { activateContextAction() })
         } else {
@@ -217,7 +260,9 @@ struct ContentView: View {
                 SettingsView(manager: downloadManager, aboutRequest: aboutRequest)
                     .tabItem { Label(L("设置"), systemImage: "gearshape") }.tag(2)
                 Color.clear
-                    .tabItem { Label(contextActionTitle, systemImage: contextActionImage) }
+                    .tabItem {
+                        Label(contextActionTitle, systemImage: contextActionImage)
+                    }
                     .tag(3)
             }
             .background(ParseTabAvailability(isEnabled: true) { activateContextAction() })
@@ -278,7 +323,7 @@ private struct NativeBrowserTabMinimization: ViewModifier {
     }
 }
 
-/// Keep the action tab's native disabled appearance and accessibility state in sync.
+/// Keep action-tab interception and availability in UIKit while SwiftUI owns its label.
 private struct ParseTabAvailability: UIViewControllerRepresentable {
     let isEnabled: Bool
     let onParse: () -> Void
@@ -305,14 +350,19 @@ private struct ParseTabAvailability: UIViewControllerRepresentable {
 
         // A parse tap is an action, never a tab selection. Reject it before
         // UIKit changes the selected controller or expands the minimized bar.
-        func tabBarController(_ tabBarController: UITabBarController,
-                              shouldSelect viewController: UIViewController) -> Bool {
+        func shouldSelectTab(_ tabBarController: UITabBarController,
+                             viewController: UIViewController) -> Bool {
             if let controllers = tabBarController.viewControllers,
                controllers.count == 4, controllers[3] === viewController {
                 if actionEnabled { onParse?() }
                 return false
             }
             return originalDelegate?.tabBarController?(tabBarController, shouldSelect: viewController) ?? true
+        }
+
+        func tabBarController(_ tabBarController: UITabBarController,
+                              shouldSelect viewController: UIViewController) -> Bool {
+            shouldSelectTab(tabBarController, viewController: viewController)
         }
 
         override func responds(to selector: Selector!) -> Bool {

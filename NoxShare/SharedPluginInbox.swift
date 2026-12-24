@@ -31,7 +31,7 @@ enum SharedPluginInbox {
             )
             let url = directory
                 .appendingPathComponent(UUID().uuidString)
-                .appendingPathExtension("noxplugin")
+                .appendingPathExtension("nxp")
             try data.write(to: url, options: .atomic)
             return url
         } catch {

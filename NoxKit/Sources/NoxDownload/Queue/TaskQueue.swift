@@ -120,6 +120,15 @@ extension DownloadManager {
         let oldActiveCount = activeIDs.count
         let oldWaitingCount = pendingQueue.count
 
+        // run token 必须和 active slot 成对存在。若某条异常退出路径只释放了槽位、
+        // 却留下 token，后面的等待队列会因 token 检查跳过任务，造成永久排队。
+        // 这种 run 已不再拥有并发名额，取消其迟到工作并清理调度状态后即可安全重排。
+        for id in Array(runTokens.keys) where !activeIDs.contains(id) {
+            invalidateRun(for: id)
+            resetScheduling(for: id)
+            LogStore.shared.warning("queue recover orphan run token · \(id.uuidString)")
+        }
+
         // 1. 释放已删除 / 已结束 / 缺少有效 run 的槽位。
         //    `queued` 也允许处于 active：任务已经从队列取出、但 `begin` 还没把它
         //    标成 downloading，这中间不能让别的 reconcile 把槽位抢走。
@@ -317,7 +326,7 @@ extension DownloadManager {
 
         // m3u8 走独立管线：清单 → 分片 → AES-128 解密 → 合并。
         // 它的总大小事先未知、分片数量由清单决定，套用字节分片逻辑没有意义。
-        if live.format.lowercased() == "m3u8" {
+        if live.format.lowercased() == "m3u8", live.metadata?.isWebpageDownload != true {
             await beginHLS(live, token: token)
             return
         }
@@ -343,7 +352,9 @@ extension DownloadManager {
             url: live.sourceURL,
             referer: live.refererURL,
             cookieHeader: live.cookieHeader,
-            allowsCellularAccess: allowsCellularDownloads
+            allowsCellularAccess: allowsCellularDownloads,
+            requestHeaders: live.metadata?.requestHeaders ?? [:],
+            allowsHTMLResponse: live.metadata?.allowsHTMLResponse ?? false
         )
 
         guard isCurrentRun(id, token: token) else { return }

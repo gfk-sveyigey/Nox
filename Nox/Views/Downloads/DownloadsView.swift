@@ -21,6 +21,7 @@ struct DownloadsView: View {
     @State var editMode: EditMode = .inactive
     @State var selection = Set<UUID>()
     @State private var statusFilter: DownloadStatus?
+    @State private var listIdentity = UUID()
 
     private let filterStatuses: [DownloadStatus] = [.notStarted, .queued, .downloading, .paused, .finished, .failed]
 
@@ -149,6 +150,7 @@ struct DownloadsView: View {
                 }
             }
             .onChange(of: statusFilter) { _, _ in
+                listIdentity = UUID()
                 finishSelection()
                 tapFlashSelection.removeAll()
                 rowFrames.removeAll()
@@ -162,6 +164,8 @@ struct DownloadsView: View {
                 manager.refreshMissingFiles()
             }
             .onDisappear {
+                // 标签页会保留页面状态；重建列表以清掉系统保留的左右滑动操作。
+                listIdentity = UUID()
                 isVisible = false
                 tapFlashSelection.removeAll()
             }
@@ -212,6 +216,7 @@ struct DownloadsView: View {
 
     var list: some View {
         List(selection: listSelection) { rows }
+            .id(listIdentity)
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
             .foregroundStyle(resolvedColor(.label))

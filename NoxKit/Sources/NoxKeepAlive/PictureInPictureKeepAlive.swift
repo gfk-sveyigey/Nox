@@ -20,6 +20,8 @@ final class PictureInPictureKeepAlive: NSObject, KeepAliveStrategy {
     let name = L("画中画 (PiP)")
     private(set) var isActive = false
     var onInterruption: (() -> Void)?
+    /// PiP 已经由系统启动完成。
+    var onDidStart: (() -> Void)?
     /// 「始终没能启动」回调（区别于「启动后被系统/用户结束」）。
     var onStartFailure: (() -> Void)?
 
@@ -282,15 +284,13 @@ final class PictureInPictureKeepAlive: NSObject, KeepAliveStrategy {
         let host = try makeHostView()
         let content = AVPictureInPictureVideoCallViewController()
         content.preferredContentSize = pipSize
-        // 与上游的隐藏宿主一致：内容层用不透明黑色。0.1pt 时整块高度不足一个像素，
-        // 不会出现透明层被系统补成浅色胶囊、反而更显眼的问题。
-        // 上游把背景同时写到 view 与 layer，并显式设置 alpha / clipsToBounds；
-        // 只设置 view.backgroundColor 在部分系统上仍会被合成出可见边缘。
+        // 与上游 GlobalRefresh-PiP 一致：使用透明内容视图，仅借助 PiP 会话保活。
+        // 不绘制黑色或占位内容，避免内容层参与灵动岛 / PiP 合成时产生冲突。
         content.view.frame = CGRect(origin: .zero, size: pipSize)
-        content.view.backgroundColor = .black
-        content.view.layer.backgroundColor = UIColor.black.cgColor
-        content.view.isOpaque = true
-        content.view.layer.isOpaque = true
+        content.view.backgroundColor = .clear
+        content.view.layer.backgroundColor = UIColor.clear.cgColor
+        content.view.isOpaque = false
+        content.view.layer.isOpaque = false
         content.view.alpha = 1
         content.view.clipsToBounds = true
         // 铺满一个透明子视图，保证内容宿主有稳定的内容与布局，而不是空壳。
@@ -450,6 +450,33 @@ final class PictureInPictureKeepAlive: NSObject, KeepAliveStrategy {
         }
     }
 
+    /// 对齐上游的最小尺寸就绪判断：0.1pt 高度经 Auto Layout 后可能变成 0，
+    /// 但只要 source 仍在 window 且宽度有效，就把它视为可用的 subpixel source。
+    /// PiP 是否能启动仍由系统的 isPictureInPicturePossible 决定。
+    private func prepareSourceForStart() -> Bool {
+        guard let sourceView else {
+            verboseLog("启动 source 未就绪 · sourceView=nil")
+            return false
+        }
+
+        let size = pipSize
+        sourceWidth?.constant = size.width
+        sourceHeight?.constant = size.height
+        contentController?.preferredContentSize = size
+        contentController?.view.frame = CGRect(origin: .zero, size: size)
+        sourceView.setNeedsLayout()
+        sourceView.superview?.setNeedsLayout()
+        sourceView.superview?.layoutIfNeeded()
+        contentController?.view.setNeedsLayout()
+        contentController?.view.layoutIfNeeded()
+
+        let acceptsSubpixelSource = windowHeight < 1 && sourceView.bounds.width > 0
+        let sourceReady = (!sourceView.bounds.isEmpty || acceptsSubpixelSource)
+            && sourceView.window != nil
+        verboseLog("启动 source 检查 · ready=\(sourceReady) subpixel=\(acceptsSubpixelSource) bounds=\(sourceView.bounds) inWindow=\(sourceView.window != nil)")
+        return sourceReady
+    }
+
     /// 就绪才启动，且要求「连续两次为 true」以避免用瞬时值启动。
     ///
     /// 为什么不能见到一次 true 就启动：刚创建 controller 时 `isPictureInPicturePossible`
@@ -481,6 +508,11 @@ final class PictureInPictureKeepAlive: NSObject, KeepAliveStrategy {
             return
         }
         stopWaitCount = 0
+
+        guard prepareSourceForStart() else {
+            scheduleStartAttempt(for: controller, delay: Self.startRetryDelay)
+            return
+        }
 
         guard controller.isPictureInPicturePossible else {
             readyStreak = 0
@@ -689,6 +721,7 @@ extension PictureInPictureKeepAlive: @preconcurrency AVPictureInPictureControlle
         isStoppingSelf = false
         // 启动成功后再延迟提交共存类型，避免与其他 PiP 争抢。
         coexistence?.schedulePostStartUpdate(for: controller)
+        onDidStart?()
     }
 
     func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) {

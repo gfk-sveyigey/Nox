@@ -1,6 +1,4 @@
 import SwiftUI
-import UIKit
-import WebKit
 import NoxCore
 import NoxKeepAlive
 import NoxParsing
@@ -67,6 +65,19 @@ struct KeepAliveSettingsView: View {
                     if appState.keepAliveMode == .pictureInPicture {
                         Text(L("拖动到最左即最小：窗口高 0.1pt，视觉隐藏、不影响操作；越往右窗口越大。"))
                     }
+                }
+            }
+
+            if appState.keepAliveMode == .pictureInPicture {
+                Section {
+                    Toggle(isOn: Binding(
+                        get: { appState.auxiliaryPictureInPictureEnabled },
+                        set: { manager.setAuxiliaryPictureInPictureEnabled($0) }
+                    )) {
+                        Text(L("辅助画中画"))
+                    }
+                } footer: {
+                    Text(L("每次冷启动后，仅首次符合条件的任务开始时启动一次 160 × 1 的辅助画中画，用于帮助实时活动显示在灵动岛上。跟随任务时确认辅助画中画启动后再启动保活画中画；常驻时启动成功后立即关闭。"))
                 }
             }
 

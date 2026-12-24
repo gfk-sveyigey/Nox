@@ -75,7 +75,7 @@ final class PluginImportCoordinator: ObservableObject {
         importFiles([url])
     }
 
-    /// 分享扩展已按 `.noxplugin` 后缀识别并压缩插件，宿主 App 解码后
+    /// 分享扩展已按 `.nxp` 后缀识别并压缩插件，宿主 App 解码后
     /// 落成临时文件，再复用同一套文件校验流程。
     func importSharedPlugin(_ data: Data) {
         guard !data.isEmpty else {
@@ -86,7 +86,7 @@ final class PluginImportCoordinator: ObservableObject {
         LogStore.shared.info("plugin import from share: \(data.count) bytes")
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("shared-\(UUID().uuidString)")
-            .appendingPathExtension("noxplugin")
+            .appendingPathExtension("nxp")
 
         do {
             try data.write(to: url, options: .atomic)
@@ -116,7 +116,7 @@ final class PluginImportCoordinator: ObservableObject {
         //
         // 不按后缀过滤 Documents/Inbox：系统把文件拷进来时可能改名或去掉
         // 后缀，真正的插件格式由 `PluginStore` 读内容校验。App Group 收件箱
-        // 是分享扩展自己写的，仍按 `.noxplugin` 过滤。
+        // 是分享扩展自己写的，仍按 `.nxp` 过滤。
         let inboxPlugins = urls.filter {
             (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
         }

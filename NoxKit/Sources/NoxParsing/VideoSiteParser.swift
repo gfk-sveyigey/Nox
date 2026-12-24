@@ -3,9 +3,22 @@ import WebKit
 import NoxCore
 
 
+/// 单文件插件的声明信息，供详情页面展示。
+public struct PluginDetails {
+    public let apiVersion: Int
+    public let minAppVersion: String?
+    public let homepage: String?
+    public let schemes: [String]
+    public let pathPrefixes: [String]
+    public let pathRegex: [String]
+    public let requiredQueryKeys: [String]
+    public let permissions: [String]
+    public let network: [String]
+}
+
 /// 单个视频站点的解析规则。
 ///
-/// 新增站点优先写 `.noxplugin`，由注册表自动发现；只有确实需要原生能力时
+/// 新增站点优先写 `.nxp`，由注册表自动发现；只有确实需要原生能力时
 /// 才实现本协议并加入 `VideoSiteParserRegistry.makeParsers()`。
 /// 两种方式都不需要改动 `VideoParser`、`VideoBrowserView` 等调用方。
 @MainActor
@@ -24,6 +37,9 @@ public protocol VideoSiteParser: AnyObject {
     var pluginVersion: String? { get }
     var pluginAuthor: String? { get }
     var pluginDescription: String? { get }
+    var pluginDetails: PluginDetails? { get }
+    /// 网站主页域名，用于解析规则菜单。
+    var websiteHosts: [String] { get }
 
     /// 站点展示名，用于设置页与调试提示
     var displayName: String { get }
@@ -47,7 +63,7 @@ extension VideoSiteParser {
     /// 普通站点默认优先级；需要覆盖其它解析器的插件可在 manifest 里声明更高值。
     public var priority: Int { 0 }
 
-    /// 是否是随 App 包分发、但由 `.noxplugin` 加载的插件。
+    /// 是否是随 App 包分发、但由 `.nxp` 加载的插件。
     public var isBundledPlugin: Bool { false }
 
     /// 是否是用户从文件导入、存放在沙箱里的插件。
@@ -61,6 +77,10 @@ extension VideoSiteParser {
 
     /// 插件说明；内置原生解析器为 nil。
     public var pluginDescription: String? { nil }
+
+    public var pluginDetails: PluginDetails? { nil }
+
+    public var websiteHosts: [String] { [] }
 }
 
 extension WebPageContext {

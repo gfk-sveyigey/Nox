@@ -219,6 +219,7 @@ public final class DownloadManager: NSObject, ObservableObject, URLSessionDownlo
             self?.pauseForKeepAliveInterruption()
         }
         keepAlive.verboseLogging = store.verboseLogging
+        keepAlive.auxiliaryPictureInPictureEnabled = store.auxiliaryPictureInPictureEnabled
         keepAlive.preferredMode = store.keepAliveMode
         keepAlive.piPCoexistenceFallback = store.pipCoexistenceFallback
         keepAlive.lifetime = store.keepAliveLifetime
@@ -309,6 +310,21 @@ public final class DownloadManager: NSObject, ObservableObject, URLSessionDownlo
         keepAlive.modePublisher
     }
 
+    /// PiP 已真正启动完成的事件。
+    public var pictureInPictureStartedPublisher: AnyPublisher<Void, Never> {
+        keepAlive.pictureInPictureStartedPublisher
+    }
+
+    /// PiP 已进入系统显示状态。
+    public var isPictureInPictureDisplaying: Bool {
+        keepAlive.isPictureInPictureDisplaying
+    }
+
+    /// Live Activity 是否应等待 PiP 完成启动。
+    public var isWaitingForPictureInPictureStart: Bool {
+        keepAlive.isWaitingForPictureInPictureStart
+    }
+
     /// 设置页切换保活方式。
     public func setKeepAliveMode(_ mode: KeepAliveMode) {
         // iOS 26 以下不提供持续处理；即便外部传入也不接受。
@@ -381,6 +397,12 @@ public final class DownloadManager: NSObject, ObservableObject, URLSessionDownlo
         store.pipCoexistenceFallback = fallback
         store.persist()
         keepAlive.piPCoexistenceFallback = fallback
+    }
+
+    public func setAuxiliaryPictureInPictureEnabled(_ enabled: Bool) {
+        store.auxiliaryPictureInPictureEnabled = enabled
+        store.persist()
+        keepAlive.auxiliaryPictureInPictureEnabled = enabled
     }
 
     /// 设置页切换「保活模式」（跟随下载任务 / 启动即常驻）。
@@ -458,9 +480,9 @@ public final class DownloadManager: NSObject, ObservableObject, URLSessionDownlo
     }
 
     /// 供「选择文件名」弹窗预填：按 `title-quality.ext` 生成，并避开 Documents 里的同名文件。
-    public func suggestedFilename(title: String, quality: String, format: String) -> String {
+    public func suggestedFilename(title: String, quality: String, format: String, filename: String? = nil) -> String {
         let ext = Self.fileExtension(for: format)
-        return Self.uniqueFilename("\(title)-\(quality).\(ext)")
+        return Self.uniqueFilename(filename ?? "\(title)-\(quality).\(ext)")
     }
 
     /// 重试即「继续」：已下载的分片会保留，从断点开始。

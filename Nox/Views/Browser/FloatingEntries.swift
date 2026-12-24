@@ -12,17 +12,36 @@ import NoxBrowser
 extension VideoBrowserView {
     // MARK: - 悬浮入口（解析 / 嗅探）
 
+    /// 解析入口在主 Tab 栏中显示的状态。
+    enum BrowserParseStatus: Equatable {
+        case idle
+        case parsing
+        case success
+        case empty
+        case failure
+    }
+
+    var parseEntryStatus: BrowserParseStatus {
+        // 通用视频嗅探不显示解析结果状态。
+        if isUsingGenericSniffer { return .idle }
+        if isParsing { return .parsing }
+        if parseError != nil { return .failure }
+        if let parsedVideo {
+            return parsedVideo.variants.isEmpty ? .empty : .success
+        }
+        return .idle
+    }
+
     /// 「通用嗅探」在设置页是否开启
     var isSnifferEnabled: Bool {
         appState.isSiteEnabled(SnifferSite.identifier)
     }
 
-    /// 当前页面是否由通用嗅探兜底（而不是被某个具名站点解析器接管）。
-    ///
-    /// 判据只看**当前实际生效的解析器**：`GenericSnifferParser.canHandle` 对任何
-    /// http(s) 地址都返回 true，所以「通用生效」= 没有具名站点能处理这个页面。
+    /// 当前页面是否走通用嗅探路径，入口是否可用还取决于嗅探开关。
+    /// 没有具名解析器时保留此状态，让关闭嗅探后的入口显示为不可用。
     var isUsingGenericSniffer: Bool {
-        parser.currentParserIdentifier == SnifferSite.identifier
+        let identifier = parser.currentParserIdentifier
+        return identifier == nil || identifier == SnifferSite.identifier
     }
 
     /// 只有当前页面**确实靠通用嗅探兜底**时才显示嗅探入口。
@@ -46,15 +65,14 @@ extension VideoBrowserView {
 
     var canOpenParsePanel: Bool {
         !showingHome && parser.loadErrorMessage == nil && !parser.isUserInitiatedLoad
-            && !isParsing && (isParseBadgeVisible || isSnifferBadgeVisible)
+            && !isParsing && (isParseBadgeVisible || (isUsingGenericSniffer && isSnifferEnabled))
     }
 
     func openParsePanel() {
         guard canOpenParsePanel else { return }
-        if isSnifferBadgeVisible {
+        if isUsingGenericSniffer {
             showSniffer = true
         } else {
-            parsedVideo = nil
             parseError = nil
             showParseSheet = true
             Task { await parse() }
@@ -70,6 +88,11 @@ struct BrowserMinimizationPreference: PreferenceKey {
 }
 
 struct BrowserParseAvailability: PreferenceKey {
+    static var defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
+}
+
+struct BrowserPageAvailability: PreferenceKey {
     static var defaultValue = false
     static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
 }

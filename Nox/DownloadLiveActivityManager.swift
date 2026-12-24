@@ -18,6 +18,8 @@ final class DownloadLiveActivityManager {
 
     private var cancellables = Set<AnyCancellable>()
     private var activity: Activity<DownloadActivityAttributes>?
+    private var activityStateTask: Task<Void, Never>?
+    private var delayedPiPUpdateTask: Task<Void, Never>?
     private var lastState: DownloadActivityAttributes.ContentState?
     private var lastUpdateAt = Date.distantPast
     private var lastDiagnosticAt = Date.distantPast
@@ -26,6 +28,7 @@ final class DownloadLiveActivityManager {
     private var cleanupTask: Task<Void, Never>?
     private var cleaningIDs = Set<String>()
     private var startupTask: Task<Void, Never>?
+    private var didLogBackgroundCreationDeferral = false
     /// 进度定时器每秒刷新一次；Live Activity 合并到约 1 秒一次，
     /// 既不会错过保活方式的进度变化，也不会因过密更新被系统节流。
     private static let minimumUpdateInterval: TimeInterval = 1.0
@@ -37,11 +40,26 @@ final class DownloadLiveActivityManager {
     /// 「锁屏有、灵动岛没有」的残留。
     private static let maximumActivityAge: TimeInterval = 8 * 3600 - 300
 
+    private enum PiPUpdateTrigger: String {
+        case afterCreation = "post-PiP delayed update"
+        case afterBackground = "background delayed update"
+
+        var delay: Duration {
+            // 共存保护在 PiP didStart 约 1 秒后提交；创建后的更新稍晚一点发出。
+            self == .afterCreation ? .milliseconds(1250) : .seconds(1)
+        }
+    }
+
     init(appState: AppState, downloadManager: DownloadManager) {
         self.appState = appState
         self.downloadManager = downloadManager
         bind()
         refresh(force: true)
+    }
+
+    deinit {
+        activityStateTask?.cancel()
+        delayedPiPUpdateTask?.cancel()
     }
 
     private func bind() {
@@ -57,6 +75,8 @@ final class DownloadLiveActivityManager {
             .map { _ in () }
             .eraseToAnyPublisher()
 
+        let pictureInPictureStarted = downloadManager.pictureInPictureStartedPublisher
+
         // 用 throttle 而不是 debounce：第一次变化立即处理，避免用户点了下载
         // 马上切走 / 锁定（尤其画中画启动会让 App 状态变化）时错过
         // 「只能在前台创建」的窗口；后续变化仍然合并到约 4 次/秒。
@@ -69,10 +89,23 @@ final class DownloadLiveActivityManager {
             }
             .store(in: &cancellables)
 
+        // PiP didStart must refresh immediately. If it shares the download throttle,
+        // the 250 ms delay can push Activity.request past didEnterBackground.
+        pictureInPictureStarted
+            .receive(on: RunLoop.main)
+            .sink { [weak self] in
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.logDiagnostic("PiP didStart received · refreshing Live Activity immediately")
+                    self.refresh(force: true)
+                }
+            }
+            .store(in: &cancellables)
+
         NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
-                Task { @MainActor in self?.refresh(force: true) }
+                Task { @MainActor in self?.refreshForLifecycle("didBecomeActive") }
             }
             .store(in: &cancellables)
 
@@ -80,8 +113,10 @@ final class DownloadLiveActivityManager {
         NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)
             .merge(with: NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification))
             .receive(on: RunLoop.main)
-            .sink { [weak self] _ in
-                Task { @MainActor in self?.refresh(force: true) }
+            .sink { [weak self] notification in
+                let event = notification.name == UIApplication.didEnterBackgroundNotification
+                    ? "didEnterBackground" : "willResignActive"
+                Task { @MainActor in self?.refreshForLifecycle(event) }
             }
             .store(in: &cancellables)
 
@@ -102,16 +137,83 @@ final class DownloadLiveActivityManager {
             .store(in: &cancellables)
     }
 
+    private func refreshForLifecycle(_ event: String) {
+        if event == "didBecomeActive" {
+            didLogBackgroundCreationDeferral = false
+        }
+        if let activity {
+            logDiagnostic("lifecycle \(event) · \(activitySummary(activity))")
+        }
+        refresh(force: true)
+        if event == "didEnterBackground" {
+            scheduleDelayedPiPUpdate(.afterBackground)
+        }
+    }
+
+    private func scheduleDelayedPiPUpdate(_ trigger: PiPUpdateTrigger) {
+        guard downloadManager.activeKeepAliveMode == .pictureInPicture,
+              downloadManager.isPictureInPictureDisplaying,
+              let activityID = activity?.id else { return }
+
+        // 若刚创建活动就退到后台，只保留后台那次更新，避免两次强制刷新挤在一起。
+        cancelDelayedPiPUpdate()
+        delayedPiPUpdateTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: trigger.delay)
+            guard !Task.isCancelled, let self else { return }
+            self.delayedPiPUpdateTask = nil
+
+            guard trigger != .afterBackground || UIApplication.shared.applicationState == .background,
+                  self.appState.customLiveActivityEnabled,
+                  self.downloadManager.activeKeepAliveMode == .pictureInPicture,
+                  self.downloadManager.isPictureInPictureDisplaying,
+                  let activity = self.activity, activity.id == activityID,
+                  self.isUsable(activity), let state = self.makeState() else { return }
+
+            let configuredHeight = self.appState.pipWindowHeight
+            let height = configuredHeight < 1 ? NoxDefaults.minimizedPiPWindowHeight : configuredHeight
+            self.logDiagnostic("\(trigger.rawValue) · id=\(activityID) pipHeight=\(height)pt")
+            self.updateActivity(with: state, force: true)
+        }
+    }
+
+    private func cancelDelayedPiPUpdate() {
+        delayedPiPUpdateTask?.cancel()
+        delayedPiPUpdateTask = nil
+    }
+
+    private func logDiagnostic(_ message: @autoclosure () -> String) {
+        guard appState.verboseLogging else { return }
+        LogStore.shared.info("[activity.diag] \(message()) · app=\(UIApplication.shared.applicationState.rawValue) keepAlive=\(downloadManager.activeKeepAliveMode.rawValue)")
+    }
+
+    private func activitySummary(_ activity: Activity<DownloadActivityAttributes>) -> String {
+        let state = activity.content.state
+        return "id=\(activity.id) state=\(activity.activityState) progress=\(state.progress) tasks=\(state.activeCount)"
+    }
+
+    private func observeActivityState(_ activity: Activity<DownloadActivityAttributes>, source: String) {
+        activityStateTask?.cancel()
+        lastDiagnosticAt = .distantPast
+        logDiagnostic("\(source) · \(activitySummary(activity))")
+
+        activityStateTask = Task { @MainActor [weak self] in
+            for await state in activity.activityStateUpdates {
+                guard !Task.isCancelled, let self, self.activity?.id == activity.id else { return }
+                self.logDiagnostic("state changed · id=\(activity.id) state=\(state)")
+            }
+        }
+    }
+
     private func refresh(force: Bool) {
         reconcileExistingActivityIfNeeded()
 
         guard appState.customLiveActivityEnabled else {
-            endActivity(using: lastState)
+            endActivity(using: lastState, reason: "disabled")
             return
         }
 
         guard let state = makeState() else {
-            endActivity(using: lastState)
+            endActivity(using: lastState, reason: "no active downloads")
             return
         }
 
@@ -119,15 +221,23 @@ final class DownloadLiveActivityManager {
         // 如果系统任务启动失败（activeMode 仍是 .off），仍显示自定义活动。
         guard downloadManager.activeKeepAliveMode != .continuedProcessing
                 || appState.customLiveActivityDuringContinuedProcessing else {
-            endActivity(using: state)
+            endActivity(using: state, reason: "yield to continued processing")
             return
         }
 
         if activity == nil {
+            // 下载实时活动独立于 PiP：任务启动时就请求创建，不等待 PiP didStart。
+            // PiP 启动完成后收到的独立事件只会刷新这个活动。
             // Activity.request 只能在 App 前台发起。`.inactive` 仍属于前台
             // （例如画中画启动、切换 App 的瞬间），也允许尝试；真正的
             // `.background` 只能等下一次进入前台再开始展示。
-            guard canRequestActivity else { return }
+            guard canRequestActivity else {
+                if !didLogBackgroundCreationDeferral {
+                    didLogBackgroundCreationDeferral = true
+                    logDiagnostic("creation deferred until foreground · PiP didStart=\(downloadManager.isPictureInPictureDisplaying)")
+                }
+                return
+            }
             startActivity(with: state)
         } else {
             updateActivity(with: state, force: force)
@@ -149,6 +259,10 @@ final class DownloadLiveActivityManager {
         if let current = activity {
             let stillExists = existing.contains { $0.id == current.id }
             if !stillExists || !isUsable(current) {
+                logDiagnostic("detached · listed=\(stillExists) · \(activitySummary(current))")
+                activityStateTask?.cancel()
+                activityStateTask = nil
+                cancelDelayedPiPUpdate()
                 activity = nil
                 lastState = nil
                 lastUpdateAt = .distantPast
@@ -168,6 +282,7 @@ final class DownloadLiveActivityManager {
 
         if let adopted = usable.first {
             activity = adopted
+            observeActivityState(adopted, source: "adopted")
             lastState = nil
             lastUpdateAt = .distantPast
             LogStore.shared.info(
@@ -276,7 +391,7 @@ final class DownloadLiveActivityManager {
 
     private func requestActivity(with state: DownloadActivityAttributes.ContentState) {
         do {
-            activity = try Activity.request(
+            let created = try Activity.request(
                 attributes: DownloadActivityAttributes(startedAt: .now),
                 content: ActivityContent(
                     state: state,
@@ -285,11 +400,15 @@ final class DownloadLiveActivityManager {
                 ),
                 pushType: nil
             )
+            activity = created
+            observeActivityState(created, source: "created")
             lastState = state
             lastUpdateAt = .now
+            didLogBackgroundCreationDeferral = false
             LogStore.shared.info(
                 "[activity] started · app=\(UIApplication.shared.applicationState.rawValue)"
             )
+            scheduleDelayedPiPUpdate(.afterCreation)
         } catch {
             LogStore.shared.warning(
                 "[activity] start failed · \(error.localizedDescription)"
@@ -327,13 +446,17 @@ final class DownloadLiveActivityManager {
         )
         if appState.verboseLogging, force || now.timeIntervalSince(lastDiagnosticAt) >= 15 {
             lastDiagnosticAt = now
-            LogStore.shared.info("[activity.diag] update requested · id=\(activity.id) state=\(activity.activityState) app=\(UIApplication.shared.applicationState.rawValue) progress=\(state.progress) tasks=\(state.activeCount)")
+            logDiagnostic("update requested · id=\(activity.id) state=\(activity.activityState) progress=\(state.progress) tasks=\(state.activeCount)")
         }
         Task { await activity.update(content) }
     }
 
-    private func endActivity(using state: DownloadActivityAttributes.ContentState?) {
+    private func endActivity(using state: DownloadActivityAttributes.ContentState?, reason: String) {
         guard let activity else { return }
+        logDiagnostic("end requested · reason=\(reason) · \(activitySummary(activity))")
+        activityStateTask?.cancel()
+        activityStateTask = nil
+        cancelDelayedPiPUpdate()
         self.activity = nil
         lastState = nil
         lastUpdateAt = .distantPast
@@ -344,11 +467,12 @@ final class DownloadLiveActivityManager {
                 staleDate: nil
             )
         }
-        Task {
+        Task { @MainActor [weak self] in
             await activity.end(
                 content,
                 dismissalPolicy: .after(Date().addingTimeInterval(3))
             )
+            self?.logDiagnostic("end returned · id=\(activity.id) state=\(activity.activityState)")
         }
         LogStore.shared.info("[activity] ended")
     }

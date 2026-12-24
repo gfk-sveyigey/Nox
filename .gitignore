@@ -4,3 +4,6 @@ DerivedData/
 *.xcuserstate
 xcuserdata/
 *.swp
+
+# Local WeBox source material
+/WeBox/

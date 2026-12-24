@@ -9,8 +9,8 @@ import UniformTypeIdentifiers
 final class ShareViewController: UIViewController {
     private enum SharedPayload {
         case web(URL)
-        case plugin(Data)
-        /// 分享的是文件，但后缀不是 `.noxplugin`。
+        case plugin([Data])
+        /// 分享的是文件，但后缀不是 `.nxp`。
         case invalidFile
         /// 看起来是插件文件，但没能读取内容。
         case unreadablePlugin
@@ -80,7 +80,7 @@ final class ShareViewController: UIViewController {
                 case .invalidFile:
                     self.showFailure(
                         message: NSLocalizedString(
-                            "这个文件不是 Nox 插件。请分享 .noxplugin 插件文件，或网页链接。",
+                            "这个文件不是 Nox 插件。请分享 .nxp 插件文件，或网页链接。",
                             comment: "Share extension non-plugin file"
                         )
                     )
@@ -112,7 +112,7 @@ final class ShareViewController: UIViewController {
                 guard let self else { return }
 
                 if let data {
-                    NSLog("NoxShare: plugin payload %ld bytes", data.count)
+                    NSLog("NoxShare: plugin payloads %ld", data.count)
                     completion(.plugin(data))
                     return
                 }
@@ -137,82 +137,24 @@ final class ShareViewController: UIViewController {
         }
     }
 
-    /// 分享面板可能把 `.noxplugin` 提供成文件 URL、自定义 UTI 或纯文本。
+    /// 分享面板可能把 `.nxp` 提供成文件 URL、自定义 UTI 或纯文本。
     /// 优先看文件名后缀；没有文件名时再用插件头兜底，普通网页文本不会被误判。
-    private func loadPluginData(
-        from providers: [NSItemProvider],
-        completion: @escaping (Data?) -> Void
-    ) {
-        let identifiers = [
-            Self.pluginTypeIdentifier,
-            UTType.fileURL.identifier,
-            UTType.data.identifier,
-            UTType.plainText.identifier
-        ]
-        var providerIndex = 0
-
-        // 同一个提供方可能同时声明插件 UTI、file-url 和 plain-text。
-        // 某种表示加载失败时，要继续尝试它的下一种表示，而不是直接跳过
-        // 这个附件——否则“文件明明在，却什么都没读到”。
-        func loadProvider() {
-            guard providerIndex < providers.count else {
-                completion(nil)
-                return
-            }
-
-            let provider = providers[providerIndex]
-            providerIndex += 1
-
-            let types = identifiers.filter {
-                provider.hasItemConformingToTypeIdentifier($0)
-            }
-            guard !types.isEmpty else {
-                loadFileRepresentationData(from: provider) { data in
-                    if let data {
-                        completion(data)
-                    } else {
-                        loadProvider()
-                    }
-                }
-                return
-            }
-
-            var typeIndex = 0
-            func loadType() {
-                guard typeIndex < types.count else {
-                    // 有的文件提供方只实现了 loadFileRepresentation，
-                    // loadItem 永远拿不到可用对象，这里再兜一次。
-                    loadFileRepresentationData(from: provider) { data in
-                        if let data {
-                            completion(data)
-                        } else {
-                            loadProvider()
-                        }
-                    }
-                    return
-                }
-
-                let typeIdentifier = types[typeIndex]
-                typeIndex += 1
-
-                provider.loadItem(forTypeIdentifier: typeIdentifier, options: nil) { [weak self] item, _ in
-                    guard let self else {
-                        completion(nil)
-                        return
-                    }
-
-                    if let data = self.pluginData(from: item, provider: provider) {
-                        completion(data)
-                    } else {
-                        loadType()
-                    }
+    private func loadPluginData(from providers: [NSItemProvider], completion: @escaping ([Data]?) -> Void) {
+        var results: [Data] = []
+        func next(_ index: Int) {
+            guard index < providers.count else { completion(results.isEmpty ? nil : results); return }
+            let provider = providers[index]
+            let types = [Self.pluginTypeIdentifier, UTType.fileURL.identifier, UTType.data.identifier, UTType.plainText.identifier].filter { provider.hasItemConformingToTypeIdentifier($0) }
+            func attempt(_ i: Int) {
+                guard i < types.count else { self.loadFileRepresentationData(from: provider) { data in if let data { results.append(data) }; next(index + 1) }; return }
+                provider.loadItem(forTypeIdentifier: types[i], options: nil) { [weak self] item, _ in
+                    guard let self else { next(index + 1); return }
+                    if let data = self.pluginData(from: item, provider: provider) { results.append(data); next(index + 1) } else { attempt(i + 1) }
                 }
             }
-
-            loadType()
+            attempt(0)
         }
-
-        loadProvider()
+        next(0)
     }
 
     /// 一些文件提供方（iCloud Drive、第三方网盘）只通过
@@ -338,7 +280,7 @@ final class ShareViewController: UIViewController {
     }
 
     private func isPluginName(_ name: String?) -> Bool {
-        name?.lowercased().hasSuffix(".noxplugin") == true
+        name?.lowercased().hasSuffix(".nxp") == true
     }
 
     private func fileData(at url: URL) -> Data? {
@@ -531,14 +473,14 @@ final class ShareViewController: UIViewController {
 
     /// 分享扩展先把插件写进 App Group 收件箱，再直接唤起宿主 App。
     /// 这样即使系统拒绝跳转，插件也不会丢；下次打开 Nox 仍会自动导入。
-    private func importAndOpenHostApp(_ data: Data) {
+    private func importAndOpenHostApp(_ data: [Data]) {
         statusLabel.text = NSLocalizedString("正在打开 Nox…", comment: "Share extension opening status")
 
-        if let stored = SharedPluginInbox.store(data) {
+        let stored = data.compactMap { SharedPluginInbox.store($0) }
+        if !stored.isEmpty {
             NSLog(
                 "NoxShare: plugin saved to shared inbox %@ (%ld bytes)",
-                stored.lastPathComponent,
-                data.count
+                stored.count
             )
             openPluginImportURL { [weak self] in
                 self?.showSavedMessage()
@@ -547,7 +489,7 @@ final class ShareViewController: UIViewController {
         }
 
         NSLog("NoxShare: shared inbox unavailable, falling back to URL payload")
-        openHostAppForPluginViaURL(data)
+        if let first = data.first { openHostAppForPluginViaURL(first) }
     }
 
     private func openPluginImportURL(onFailure: @escaping () -> Void) {

@@ -31,15 +31,10 @@ struct SettingsView: View {
             .sheet(isPresented: $showingAbout) {
                 NavigationStack {
                     AboutView()
-                        .toolbar {
-                            ToolbarItem(placement: .confirmationAction) {
-                                Button(L("完成")) { showingAbout = false }
-                            }
-                        }
                 }
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
-                .presentationBackground(Color(.systemGroupedBackground))
+                .presentationBackground(.ultraThinMaterial)
             }
         }
         .onChange(of: aboutRequest) { _, _ in

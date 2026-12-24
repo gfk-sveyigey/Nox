@@ -5,8 +5,8 @@ import NoxCore
 /// 用户导入插件的沙箱存储。
 ///
 /// 包内插件由 `BundledPluginLoader` 读取；用户导入的插件保存在
-/// `Application Support/Nox/Plugins/<id>.noxplugin`。目录不暴露给「文件」App，
-/// 只通过设置页的导入 / 导出入口管理。
+/// `Application Support/Nox/Plugins/<id>.nxp`。目录不暴露给「文件」App，
+/// 以密文保存，只通过设置页的导入 / 导出入口管理。
 @MainActor
 public final class PluginStore {
     public enum UpdateKind: Equatable {
@@ -67,7 +67,7 @@ public final class PluginStore {
     public static let shared = PluginStore()
 
     private let fileManager = FileManager.default
-    private let pluginExtension = "noxplugin"
+    private let pluginExtension = "nxp"
     /// 用户从本机移除的包内插件。包内文件无法真正删除，重启后仍会被扫描到，
     /// 因此这里记录 id，在装配解析器时跳过。
     private let hiddenBundledKey = "Nox.hiddenBundledPlugins"
@@ -128,7 +128,10 @@ public final class PluginStore {
             .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
             .compactMap { url in
                 do {
-                    let text = try String(contentsOf: url, encoding: .utf8)
+                    let data = try readStoredPlugin(at: url)
+                    guard let text = String(data: data, encoding: .utf8) else {
+                        throw PluginStoreError.notUTF8
+                    }
                     let package = try PluginPackage(text: text)
                     LogStore.shared.info(
                         "plugin loaded \(package.manifest.id)@\(package.manifest.version) from imported \(url.lastPathComponent)"
@@ -183,7 +186,7 @@ public final class PluginStore {
                 at: pluginsDirectory,
                 withIntermediateDirectories: true
             )
-            try data.write(to: destination, options: .atomic)
+            try PluginCipher.encrypt(data).write(to: destination, options: .atomic)
         } catch {
             throw PluginStoreError.writeFailed(error.localizedDescription)
         }
@@ -239,7 +242,7 @@ public final class PluginStore {
     }
 
     private func loadPackage(at url: URL) throws -> (package: PluginPackage, data: Data) {
-        // 不强制要求 `.noxplugin` 后缀：从其他 App 打开时，系统可能把文件
+        // 不强制要求 `.nxp` 后缀：从其他 App 打开时，系统可能把文件
         // 复制/重命名成没有后缀的临时副本。真正的校验由元数据头与字段完成。
         guard url.isFileURL else {
             throw PluginStoreError.notPluginFile
@@ -250,7 +253,8 @@ public final class PluginStore {
             if accessed { url.stopAccessingSecurityScopedResource() }
         }
 
-        let data = try readPluginData(at: url)
+        let rawData = try readPluginData(at: url)
+        let data = try PluginCipher.decrypt(rawData)
         guard let text = String(data: data, encoding: .utf8) else {
             throw PluginStoreError.notUTF8
         }
@@ -276,12 +280,12 @@ public final class PluginStore {
                 guard values.isRegularFile != false else {
                     throw PluginStoreError.notRegularFile
                 }
-                if let size = values.fileSize, size > PluginPackage.maxFileBytes {
+                if let size = values.fileSize, size > PluginCipher.maxFileBytes {
                     throw PluginError.fileTooLarge
                 }
 
                 let data = try Data(contentsOf: coordinatedURL, options: .mappedIfSafe)
-                guard data.count <= PluginPackage.maxFileBytes else {
+                guard data.count <= PluginCipher.maxFileBytes else {
                     throw PluginError.fileTooLarge
                 }
                 readResult = .success(data)
@@ -299,9 +303,14 @@ public final class PluginStore {
         return try readResult.get()
     }
 
+    /// 本地插件仅支持加密格式，不读取或迁移旧版明文文件。
+    private func readStoredPlugin(at url: URL) throws -> Data {
+        try PluginCipher.decrypt(readPluginData(at: url))
+    }
+
     private func installedVersion(at url: URL) -> String? {
         guard
-            let data = fileManager.contents(atPath: url.path),
+            let data = try? readStoredPlugin(at: url),
             let text = String(data: data, encoding: .utf8),
             let package = try? PluginPackage(text: text)
         else {
@@ -347,7 +356,9 @@ public final class PluginStore {
             if fileManager.fileExists(atPath: destination.path) {
                 try fileManager.removeItem(at: destination)
             }
-            try fileManager.copyItem(at: source, to: destination)
+            let stored = try readPluginData(at: source)
+            let plain = try PluginCipher.decrypt(stored)
+            try PluginCipher.encrypt(plain).write(to: destination, options: .atomic)
             return destination
         } catch {
             LogStore.shared.error(
@@ -429,7 +440,7 @@ public enum PluginStoreError: LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .notPluginFile:
-            return L("不是有效的 .noxplugin 文件。")
+            return L("不是有效的 .nxp 文件。")
         case .notRegularFile:
             return L("插件路径不是普通文件。")
         case .notUTF8:

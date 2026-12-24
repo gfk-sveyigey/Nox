@@ -63,11 +63,19 @@ public final class WKWebPageContext: WebPageContext {
     public func cookieHeader(matching url: URL?) async -> String? {
         await withCheckedContinuation { continuation in
             webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { cookies in
-                let host = url?.host
+                let host = url?.host?.lowercased()
+                let path = url.map { $0.path.isEmpty ? "/" : $0.path } ?? "/"
                 let relevant = cookies.filter { cookie in
                     guard let host else { return false }
-                    return host == cookie.domain || host.hasSuffix(cookie.domain)
-                }
+                    let domain = cookie.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+                    let domainMatches = host == domain ||
+                        (cookie.domain.hasPrefix(".") && host.hasSuffix("." + domain))
+                    let pathMatches = path == cookie.path ||
+                        path.hasPrefix(cookie.path.hasSuffix("/") ? cookie.path : cookie.path + "/")
+                    return domainMatches && pathMatches &&
+                        (!cookie.isSecure || url?.scheme?.lowercased() == "https") &&
+                        (cookie.expiresDate.map { $0 > Date() } ?? true)
+                }.sorted { $0.path.count > $1.path.count }
                 let value = relevant.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
                 continuation.resume(returning: value.isEmpty ? nil : value)
             }

@@ -5,7 +5,7 @@ import WebKit
 import NoxCore
 
 
-/// 单个 `.noxplugin` 的 JavaScript 运行时。
+/// 单个 `.nxp` 的 JavaScript 运行时。
 ///
 /// 插件代码运行在独立的隐藏 `WKWebView` 中；页面 DOM / Cookie / 网络请求
 /// 全部通过消息桥交回原生执行。这样插件死循环只会影响自己的 WebContent 进程。
@@ -70,10 +70,51 @@ final class PluginRuntime: NSObject {
                 contentWorld: .page
             )
         } catch {
-            throw PluginError.executionFailed(error.localizedDescription)
+            logJavaScriptFailure(stage: "parse", error: error)
+            throw PluginError.executionFailed(Self.describe(error))
         }
 
-        return try Self.decode(raw)
+        do {
+            return try Self.decode(raw)
+        } catch {
+            LogStore.shared.error("[plugin:\(manifest.id)] stage=decode error=\(Self.describe(error))")
+            throw error
+        }
+    }
+
+    private func logJavaScriptFailure(stage: String, error: Error) {
+        LogStore.shared.error("[plugin:\(manifest.id)] stage=\(stage) error=\(Self.describe(error))")
+    }
+
+    private static func describe(_ error: Error) -> String {
+        let ns = error as NSError
+        var parts = ["\(ns.domain) [\(ns.code)]: \(ns.localizedDescription)"]
+        if let underlying = ns.userInfo[NSUnderlyingErrorKey] as? Error {
+            let nested = describe(underlying)
+            if !parts.contains(nested) { parts.append("underlying=\(nested)") }
+        }
+        if let reason = ns.userInfo[NSLocalizedFailureReasonErrorKey] as? String,
+           !reason.isEmpty,
+           !parts.contains(reason) {
+            parts.append("reason=\(reason)")
+        }
+
+        // WKWebView 的 JavaScriptException 通常把真正的 JS 错误放在
+        // WKJavaScriptExceptionMessage / 行列号字段中，而不是 localizedDescription。
+        let javascriptKeys = [
+            "WKJavaScriptExceptionMessage",
+            "WKJavaScriptExceptionLineNumber",
+            "WKJavaScriptExceptionColumnNumber",
+            "WKJavaScriptExceptionSourceURL"
+        ]
+        for key in javascriptKeys {
+            guard let value = ns.userInfo[key] else { continue }
+            let text = String(describing: value)
+            if !text.isEmpty && !parts.contains(where: { $0.contains(text) }) {
+                parts.append("\(key)=\(text)")
+            }
+        }
+        return parts.joined(separator: " | ")
     }
 
     // MARK: - 装载
@@ -98,6 +139,7 @@ final class PluginRuntime: NSObject {
         } catch {
             prepareTask = nil
             tearDown()
+            logJavaScriptFailure(stage: "prepare", error: error)
             throw error
         }
     }
@@ -440,7 +482,17 @@ final class PluginRuntime: NSObject {
                 }
 
                 if let finalURL = http.url, !self.manifest.allowsNetwork(finalURL) {
-                    self.reject(id, "重定向地址不在插件允许列表内")
+                    let returnRedirect = (params["returnRedirectURL"] as? NSNumber)?.boolValue ?? false
+                    if returnRedirect {
+                        self.resolve(id, value: [
+                            "status": http.statusCode,
+                            "url": finalURL.absoluteString,
+                            "headers": [:] as [String: String],
+                            "body": ""
+                        ])
+                        return
+                    }
+                    self.reject(id, "重定向地址不在插件允许列表内：\(finalURL.absoluteString)")
                     return
                 }
 

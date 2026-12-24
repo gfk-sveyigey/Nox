@@ -81,6 +81,10 @@
         <dict>
             <key>CFBundleTypeRole</key>
             <string>Viewer</string>
+            <key>CFBundleTypeIconFiles</key>
+            <array>
+                <string>AppIcon</string>
+            </array>
             <key>CFBundleURLName</key>
             <string>com.aholic.nox.link</string>
             <key>CFBundleURLSchemes</key>
@@ -93,12 +97,16 @@
     <array>
         <dict>
             <key>CFBundleTypeName</key>
-            <string>Nox Plugin</string>
+            <string>Nox NXP Plugin</string>
+            <key>CFBundleTypeIconFiles</key>
+            <array>
+                <string>NoxPluginIcon</string>
+            </array>
             <key>CFBundleTypeRole</key>
             <string>Viewer</string>
             <key>CFBundleTypeExtensions</key>
             <array>
-                <string>noxplugin</string>
+                <string>nxp</string>
             </array>
             <key>LSHandlerRank</key>
             <string>Owner</string>
@@ -114,16 +122,20 @@
             <key>UTTypeIdentifier</key>
             <string>com.aholic.nox.plugin</string>
             <key>UTTypeDescription</key>
-            <string>Nox Plugin</string>
+            <string>Nox NXP Plugin</string>
             <key>UTTypeConformsTo</key>
             <array>
-                <string>public.plain-text</string>
+                <string>public.data</string>
+            </array>
+            <key>UTTypeIconFiles</key>
+            <array>
+                <string>NoxPluginIcon</string>
             </array>
             <key>UTTypeTagSpecification</key>
             <dict>
                 <key>public.filename-extension</key>
                 <array>
-                    <string>noxplugin</string>
+                    <string>nxp</string>
                 </array>
                 <key>public.mime-type</key>
                 <string>application/x-nox-plugin</string>

@@ -1,0 +1,272 @@
+/// Generated-video page for automatic auxiliary PiP.
+enum AuxiliaryPiPPage {
+    static let html = #"""
+    <!doctype html>
+    <html>
+    <head>
+      <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+      <style>
+        * { box-sizing: border-box; }
+        body { margin: 0; padding: 10px; background: #17191f; color: #f5f6fa;
+               font: -apple-system-body; border-radius: 12px; }
+        .preview { height: 82px; display: flex; align-items: center; justify-content: center;
+                   overflow: hidden; border-radius: 8px; background: #080b12; }
+        video { display: block; width: min(100%, 220px); max-height: 76px; object-fit: contain;
+                background: #080b12; border-radius: 5px; }
+      </style>
+    </head>
+    <body>
+      <div class="preview"><video id="pipVideo" muted playsinline autoplay></video></div>
+      <canvas id="source" hidden></canvas>
+      <script>
+        (() => {
+          const canvas = document.getElementById('source');
+          const ctx = canvas.getContext('2d');
+          const video = document.getElementById('pipVideo');
+          const send = value => window.webkit.messageHandlers.islandPiP.postMessage(value);
+          let frame = 0;
+          let width = 320;
+          let height = 180;
+          let drawingStarted = false;
+          let autoCloseDelay = 1;
+          let autoCloseTimer = null;
+          let startCheckTimer = null;
+          let closeRetryTimer = null;
+          let closeAttempts = 0;
+          const hasStandardPiPState = 'pictureInPictureElement' in document;
+          let startPending = false;
+          let pipStarted = false;
+          let closedAutomatically = false;
+
+          function diagnose(event) {
+            const track = video.srcObject?.getVideoTracks()[0];
+            const settings = track?.getSettings ? track.getSettings() : {};
+            const error = video.error ? `${video.error.code} ${video.error.message}` : 'none';
+            const pipWindow = document.pictureInPictureElement === video ? 'active' : 'inactive';
+            window.webkit.messageHandlers.islandPiP.postMessage({ diagnostic:
+              `${event} · t=${performance.now().toFixed(1)}ms configured=${width}x${height}` +
+              ` canvas=${canvas.width}x${canvas.height} video=${video.videoWidth}x${video.videoHeight}` +
+              ` track=${JSON.stringify(settings)} readyState=${video.readyState} networkState=${video.networkState}` +
+              ` paused=${video.paused} mode=${video.webkitPresentationMode || 'unknown'} standardPiP=${pipWindow}` +
+              ` autoClose=${autoCloseDelay}s closeAttempts=${closeAttempts} error=${error}`
+            });
+          }
+
+          window.addEventListener('error', event => diagnose(`JavaScript error ${event.message}`));
+          window.addEventListener('unhandledrejection', event => diagnose(`Promise rejection ${String(event.reason)}`));
+          for (const event of ['loadedmetadata', 'loadeddata', 'canplay', 'playing', 'pause', 'waiting', 'stalled', 'resize', 'error']) {
+            video.addEventListener(event, () => diagnose(`video ${event}`));
+          }
+          document.addEventListener('visibilitychange', () => diagnose(`visibility ${document.visibilityState}`));
+
+          function clearTimers() {
+            clearTimeout(autoCloseTimer);
+            clearTimeout(startCheckTimer);
+            clearTimeout(closeRetryTimer);
+            autoCloseTimer = null;
+            startCheckTimer = null;
+            closeRetryTimer = null;
+          }
+
+          function isPiPActive() {
+            return video.webkitPresentationMode === 'picture-in-picture' ||
+              document.pictureInPictureElement === video;
+          }
+
+          function attemptClosePiP() {
+            closeRetryTimer = null;
+            if (!isPiPActive()) {
+              if (pipStarted || startPending) didStopPiP();
+              return;
+            }
+            if (closeAttempts >= 100) {
+              send('辅助 PiP 关闭超时，请点关闭重试');
+              return;
+            }
+            closeAttempts += 1;
+            diagnose("关闭尝试");
+            // WebKit can silently ignore mode changes during the entry transition.
+            // Keep checking until inline mode or the exit event confirms closure.
+            closeRetryTimer = setTimeout(attemptClosePiP, 100);
+            try {
+              if (video.webkitPresentationMode === 'picture-in-picture') {
+                video.webkitSetPresentationMode('inline');
+              } else if (document.pictureInPictureElement === video && document.exitPictureInPicture) {
+                document.exitPictureInPicture().catch(error => send(`PiP 关闭失败，将重试：${String(error)}`));
+              }
+            } catch (error) {
+              send(`PiP 关闭失败，将重试：${String(error)}`);
+            }
+          }
+
+          function closePiP(automatic = false) {
+            clearTimers();
+            closedAutomatically = automatic;
+            diagnose(automatic ? "自动关闭请求" : "手动关闭请求");
+            closeAttempts = 0;
+            attemptClosePiP();
+          }
+
+          function didStartPiP() {
+            diagnose("确认进入 PiP");
+            if (pipStarted) return;
+            pipStarted = true;
+            startPending = false;
+            clearTimers();
+            send('辅助 PiP 已启动');
+            window.webkit.messageHandlers.islandPiP.postMessage({ event: 'started' });
+            if (autoCloseDelay < 0) return;
+            if (autoCloseDelay === 0) {
+              closePiP(true);
+            } else {
+              autoCloseTimer = setTimeout(() => closePiP(true), autoCloseDelay * 1000);
+            }
+          }
+
+          function didStopPiP() {
+            diagnose("退出回调或状态确认");
+            if (!pipStarted && !startPending) return;
+            pipStarted = false;
+            startPending = false;
+            clearTimers();
+            send(closedAutomatically ? '辅助 PiP 已自动关闭' : '辅助 PiP 已关闭');
+            window.webkit.messageHandlers.islandPiP.postMessage({ event: 'closed' });
+            closedAutomatically = false;
+          }
+
+          function draw() {
+            if (!ctx) return;
+            const w = canvas.width;
+            const h = canvas.height;
+            ctx.fillStyle = '#080b12';
+            ctx.fillRect(0, 0, w, h);
+            const scale = Math.min(w, h);
+            const cx = w * 0.5;
+            const cy = h * 0.5;
+            const radius = scale * 0.25;
+            ctx.lineWidth = Math.max(2, scale * 0.035);
+            ctx.strokeStyle = 'rgba(255,255,255,0.2)';
+            ctx.beginPath();
+            ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.strokeStyle = '#51d4ff';
+            ctx.lineCap = 'round';
+            ctx.beginPath();
+            ctx.arc(cx, cy, radius, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * ((frame % 90) / 90));
+            ctx.stroke();
+            ctx.fillStyle = '#f5f6fa';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.font = `600 ${Math.max(10, scale * 0.12)}px -apple-system, sans-serif`;
+            ctx.fillText('NOX', cx, cy);
+            frame += 1;
+            requestAnimationFrame(draw);
+          }
+
+          function setVideoSize(w, h) {
+            width = Math.max(64, Math.min(1280, Math.round(w)));
+            height = Math.max(0.1, Math.min(720, Math.round(h * 10) / 10));
+            // Canvas dimensions are integers. Scale both axes to retain fractional aspect ratios.
+            const pixelScale = Number.isInteger(height) ? 1 : 10;
+            canvas.width = Math.round(width * pixelScale);
+            canvas.height = Math.round(height * pixelScale);
+            if (!drawingStarted) {
+              drawingStarted = true;
+              requestAnimationFrame(draw);
+            }
+            send(`视频源尺寸：${width} × ${height}`);
+            diagnose("视频尺寸已更新");
+          }
+
+          setVideoSize(width, height);
+          if (typeof canvas.captureStream !== 'function') {
+            send('当前 WebKit 不支持生成视频流');
+            return;
+          }
+          video.srcObject = canvas.captureStream(12);
+          video.play().catch(error => send(`初始播放失败：${String(error)}`));
+          diagnose("视频流已挂载");
+
+          video.addEventListener('webkitpresentationmodechanged', () => {
+            diagnose('webkitpresentationmodechanged');
+            const mode = video.webkitPresentationMode || 'unknown';
+            if (mode === 'picture-in-picture') {
+              if (!hasStandardPiPState) didStartPiP();
+            } else if (!isPiPActive() && (pipStarted || startPending)) {
+              didStopPiP();
+            }
+          });
+          video.addEventListener('enterpictureinpicture', event => {
+            const size = event.pictureInPictureWindow;
+            diagnose(`enterpictureinpicture window=${size?.width ?? 'unknown'}x${size?.height ?? 'unknown'}`);
+            didStartPiP();
+          });
+          video.addEventListener('leavepictureinpicture', didStopPiP);
+
+          function startPiP() {
+            diagnose('请求启动');
+            if (pipStarted || startPending || isPiPActive()) return;
+            clearTimers();
+            closeAttempts = 0;
+            startPending = true;
+            closedAutomatically = false;
+            startCheckTimer = setTimeout(() => {
+              diagnose('等待进入 PiP 超时');
+              if (document.pictureInPictureElement === video) {
+                didStartPiP();
+                return;
+              }
+              send('未收到 PiP 进入确认，正在清理启动请求');
+              closePiP();
+            }, 8000);
+            video.play().catch(error => send(`视频播放失败：${String(error)}`));
+            if (typeof video.webkitSetPresentationMode === 'function' &&
+                typeof video.webkitSupportsPresentationMode === 'function' &&
+                video.webkitSupportsPresentationMode('picture-in-picture')) {
+              try {
+                send('已请求启动辅助 PiP');
+                video.webkitSetPresentationMode('picture-in-picture');
+                return;
+              } catch (error) {
+                startPending = false;
+                clearTimers();
+                send(`PiP 启动失败：${String(error)}`);
+                return;
+              }
+            }
+            if (typeof video.requestPictureInPicture === 'function') {
+              diagnose('请求标准 PiP');
+              video.requestPictureInPicture()
+                .then(() => {
+                  if (document.pictureInPictureElement === video) didStartPiP();
+                })
+                .catch(error => {
+                  startPending = false;
+                  clearTimers();
+                  send(`PiP 启动失败：${String(error)}`);
+                });
+            } else {
+              startPending = false;
+              clearTimers();
+              send('当前 WebKit 没有 PiP 媒体接口');
+            }
+          }
+          window.startPiP = startPiP;
+
+          window.configurePiP = (w, h, delay) => {
+            autoCloseDelay = Math.max(-1, Math.min(30, delay));
+            diagnose("配置更新");
+            if (width !== w || height !== h) setVideoSize(w, h);
+          };
+          window.isPiPVideoReady = () => video.readyState >= 2 &&
+            video.videoWidth === canvas.width && video.videoHeight === canvas.height;
+          window.dispose = () => {
+            closePiP();
+            if (video.srcObject) video.srcObject.getTracks().forEach(track => track.stop());
+          };
+        })();
+      </script>
+    </body>
+    </html>
+    """#
+}

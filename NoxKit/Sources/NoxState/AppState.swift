@@ -70,6 +70,9 @@ public final class AppState: ObservableObject {
     /// 画中画共存保护不可用时怎么办（继续用画中画 / 改用静音音频 / 停止保活）。
     @Published public var pipCoexistenceFallback: PiPCoexistenceFallback = .keepAlive
 
+    /// 任务开始时通过辅助画中画刷新实时活动的系统显示。
+    @Published public var auxiliaryPictureInPictureEnabled = false
+
     /// 保活模式：跟随下载任务（默认）/ 启动即常驻。
     @Published public var keepAliveLifetime: KeepAliveLifetime = .followTasks
 
@@ -235,6 +238,7 @@ public final class AppState: ObservableObject {
         defaults.set(customLiveActivityEnabled, forKey: customLiveActivityEnabledKey)
         defaults.set(customLiveActivityDuringContinuedProcessing, forKey: customLiveActivityDuringContinuedProcessingKey)
         defaults.set(pipCoexistenceFallback.rawValue, forKey: pipCoexistenceFallbackKey)
+        defaults.set(auxiliaryPictureInPictureEnabled, forKey: "Nox.auxiliaryPictureInPictureEnabled")
         defaults.set(keepAliveLifetime.rawValue, forKey: keepAliveLifetimeKey)
         defaults.set(pipWindowHeight, forKey: pipWindowHeightKey)
         defaults.set(verboseLogging, forKey: verboseLoggingKey)
@@ -341,6 +345,7 @@ public final class AppState: ObservableObject {
             rawValue: defaults.string(forKey: pipCoexistenceFallbackKey) ?? ""
         ) ?? .keepAlive
 
+        auxiliaryPictureInPictureEnabled = defaults.bool(forKey: "Nox.auxiliaryPictureInPictureEnabled")
         keepAliveLifetime = KeepAliveLifetime(
             rawValue: defaults.string(forKey: keepAliveLifetimeKey) ?? ""
         ) ?? .followTasks
