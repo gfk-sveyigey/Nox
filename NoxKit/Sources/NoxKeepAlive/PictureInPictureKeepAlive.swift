@@ -92,28 +92,6 @@ final class PictureInPictureKeepAlive: NSObject, KeepAliveStrategy {
     /// 两者叠加就是「取消任务后再继续，画中画再也拉不起来」。参考实现 GlobalRefresh-PiP 同样是
     /// 整个 App 生命周期只建一次 controller，之后只做 start / stopPictureInPicture。
     private var controller: AVPictureInPictureController?
-    var floatingButtonEnabled = false {
-        didSet {
-            guard floatingButtonEnabled != oldValue else { return }
-            floatingExpanded = false
-            updateFloatingPanel()
-            applySizeToRunningPiP()
-        }
-    }
-
-    var floatingSummary = PiPDownloadSummary.empty {
-        didSet { if floatingButtonEnabled { updateFloatingPanel() } }
-    }
-
-    private var floatingExpanded = false
-    private var floatingPanel: PiPDownloadPanel?
-
-    private func updateFloatingPanel() {
-        floatingPanel?.isHidden = !floatingButtonEnabled
-        guard floatingButtonEnabled else { return }
-        floatingPanel?.render(floatingSummary, expanded: floatingExpanded)
-    }
-
     private var contentController: AVPictureInPictureVideoCallViewController?
     private weak var sourceView: UIView?
     private var sourceWidth: NSLayoutConstraint?
@@ -136,7 +114,6 @@ final class PictureInPictureKeepAlive: NSObject, KeepAliveStrategy {
 
     /// PiP 悬浮窗尺寸：宽度固定 300pt，高度由滑块决定；0 时压到 0.1pt（不可见）。
     private var pipSize: CGSize {
-        if floatingButtonEnabled { return floatingExpanded ? CGSize(width: 300, height: 210) : CGSize(width: 220, height: 62) }
         let height = windowHeight < 1 ? NoxDefaults.minimizedPiPWindowHeight : windowHeight
         return CGSize(width: 300, height: height)
     }
@@ -330,23 +307,6 @@ final class PictureInPictureKeepAlive: NSObject, KeepAliveStrategy {
             filler.topAnchor.constraint(equalTo: content.view.topAnchor),
             filler.bottomAnchor.constraint(equalTo: content.view.bottomAnchor)
         ])
-        let panel = PiPDownloadPanel()
-        panel.translatesAutoresizingMaskIntoConstraints = false
-        panel.onToggle = { [weak self] in
-            guard let self, self.floatingButtonEnabled else { return }
-            self.floatingExpanded.toggle()
-            self.updateFloatingPanel()
-            self.applySizeToRunningPiP()
-        }
-        filler.addSubview(panel)
-        NSLayoutConstraint.activate([
-            panel.leadingAnchor.constraint(equalTo: filler.leadingAnchor),
-            panel.trailingAnchor.constraint(equalTo: filler.trailingAnchor),
-            panel.topAnchor.constraint(equalTo: filler.topAnchor),
-            panel.bottomAnchor.constraint(equalTo: filler.bottomAnchor)
-        ])
-        floatingPanel = panel
-        updateFloatingPanel()
         contentController = content
 
         let source = AVPictureInPictureController.ContentSource(
@@ -510,7 +470,7 @@ final class PictureInPictureKeepAlive: NSObject, KeepAliveStrategy {
         contentController?.view.setNeedsLayout()
         contentController?.view.layoutIfNeeded()
 
-        let acceptsSubpixelSource = !floatingButtonEnabled && windowHeight < 1 && sourceView.bounds.width > 0
+        let acceptsSubpixelSource = windowHeight < 1 && sourceView.bounds.width > 0
         let sourceReady = (!sourceView.bounds.isEmpty || acceptsSubpixelSource)
             && sourceView.window != nil
         verboseLog("启动 source 检查 · ready=\(sourceReady) subpixel=\(acceptsSubpixelSource) bounds=\(sourceView.bounds) inWindow=\(sourceView.window != nil)")
@@ -660,8 +620,6 @@ final class PictureInPictureKeepAlive: NSObject, KeepAliveStrategy {
         sourceHeight = nil
         sourceView?.removeFromSuperview()
         sourceView = nil
-        floatingPanel = nil
-        floatingExpanded = false
         contentController = nil
     }
 

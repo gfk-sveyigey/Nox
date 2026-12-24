@@ -148,20 +148,6 @@ public final class KeepAliveCoordinator: ObservableObject {
     }
 
     private let silentAudio = SilentAudioKeepAlive()
-    public var pipFloatingButtonEnabled: Bool = false {
-        didSet { pictureInPicture.floatingButtonEnabled = pipFloatingButtonEnabled }
-    }
-
-    public func updateFloatingPiP(
-        speed: String, active: Int, downloading: Int, queued: Int,
-        size: String, progress: String, filename: String?
-    ) {
-        pictureInPicture.floatingSummary = PiPDownloadSummary(
-            speed: speed, active: active, downloading: downloading, queued: queued,
-            size: size, progress: progress, filename: filename
-        )
-    }
-
     private let pictureInPicture = PictureInPictureKeepAlive()
     private let auxiliaryPictureInPicture = AuxiliaryPictureInPicture()
     // Process-local attempt budget. Task and settings changes must not reset it.

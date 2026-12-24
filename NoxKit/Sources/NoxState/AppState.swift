@@ -71,8 +71,6 @@ public final class AppState: ObservableObject {
     @Published public var pipCoexistenceFallback: PiPCoexistenceFallback = .keepAlive
 
     /// 任务开始时通过辅助画中画刷新实时活动的系统显示。
-    @Published public var pipFloatingButtonEnabled = false
-
     @Published public var auxiliaryPictureInPictureEnabled = false
 
     /// 保活模式：跟随下载任务（默认）/ 启动即常驻。
@@ -240,7 +238,6 @@ public final class AppState: ObservableObject {
         defaults.set(customLiveActivityEnabled, forKey: customLiveActivityEnabledKey)
         defaults.set(customLiveActivityDuringContinuedProcessing, forKey: customLiveActivityDuringContinuedProcessingKey)
         defaults.set(pipCoexistenceFallback.rawValue, forKey: pipCoexistenceFallbackKey)
-        defaults.set(pipFloatingButtonEnabled, forKey: "Nox.pipFloatingButtonEnabled")
         defaults.set(auxiliaryPictureInPictureEnabled, forKey: "Nox.auxiliaryPictureInPictureEnabled")
         defaults.set(keepAliveLifetime.rawValue, forKey: keepAliveLifetimeKey)
         defaults.set(pipWindowHeight, forKey: pipWindowHeightKey)
@@ -348,7 +345,6 @@ public final class AppState: ObservableObject {
             rawValue: defaults.string(forKey: pipCoexistenceFallbackKey) ?? ""
         ) ?? .keepAlive
 
-        pipFloatingButtonEnabled = defaults.bool(forKey: "Nox.pipFloatingButtonEnabled")
         auxiliaryPictureInPictureEnabled = defaults.bool(forKey: "Nox.auxiliaryPictureInPictureEnabled")
         keepAliveLifetime = KeepAliveLifetime(
             rawValue: defaults.string(forKey: keepAliveLifetimeKey) ?? ""
