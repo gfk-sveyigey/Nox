@@ -294,7 +294,7 @@ final class PluginRuntime: NSObject {
     }
 
     private func evaluate(_ script: String, arguments: [String: Any]? = nil, session: UUID) async throws -> Any? {
-        try await withCheckedThrowingContinuation { continuation in
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Any?, Error>) in
             guard isCurrent(session), !Task.isCancelled, let webView else {
                 continuation.resume(throwing: CancellationError())
                 return
@@ -302,7 +302,7 @@ final class PluginRuntime: NSObject {
             let id = UUID()
             evaluations[id] = continuation
             if let arguments {
-                webView.callAsyncJavaScript(script, arguments: arguments, in: nil, contentWorld: .page) { [weak self, weak webView] result in
+                webView.callAsyncJavaScript(script, arguments: arguments, in: nil, in: .page) { [weak self, weak webView] result in
                     self?.completeEvaluation(id, session: session, webView: webView, result: result.map { $0 as Any? })
                 }
             } else {
@@ -691,7 +691,7 @@ final class PluginRuntime: NSObject {
         webView.callAsyncJavaScript(
             "window.__noxBridge.resolve(id, JSON.parse(json).value)",
             arguments: ["id": id, "json": json],
-            in: nil, contentWorld: .page, completionHandler: nil
+            in: nil, in: .page, completionHandler: nil
         )
     }
 
@@ -700,7 +700,7 @@ final class PluginRuntime: NSObject {
         webView.callAsyncJavaScript(
             "window.__noxBridge.reject(id, message)",
             arguments: ["id": id, "message": message],
-            in: nil, contentWorld: .page, completionHandler: nil
+            in: nil, in: .page, completionHandler: nil
         )
     }
 
