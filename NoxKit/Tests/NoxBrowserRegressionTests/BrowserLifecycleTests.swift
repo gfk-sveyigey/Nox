@@ -41,28 +41,54 @@ private final class ControlledParser: VideoSiteParser {
 
 @MainActor
 final class BrowserLifecycleTests: XCTestCase {
-    private func load(_ parser: VideoParser, _ path: String) async {
-        let ready = expectation(description: "synthetic document committed")
+    private func waitForPrerequisite(_ expectation: XCTestExpectation) async -> Bool {
+        let result = await XCTWaiter.fulfillment(of: [expectation], timeout: 5)
+        XCTAssertEqual(result, .completed, "Prerequisite not met: \(expectation.expectationDescription)")
+        return result == .completed
+    }
+
+    private func load(_ parser: VideoParser, _ path: String) async -> Bool {
+        let ready = expectation(description: "synthetic document ready: \(path)")
         var observation: AnyCancellable?
+        defer { observation?.cancel() }
         observation = parser.$pageReady.dropFirst().filter { $0 }.prefix(1).sink { _ in ready.fulfill() }
         parser.browserWebView.loadSimulatedRequest(URLRequest(url: URL(string: "https://allowed.test/" + path)!),
                                                    responseHTML: "<html><title>Synthetic</title><body>Fixture</body></html>")
-        await fulfillment(of: [ready], timeout: 5)
+        guard await waitForPrerequisite(ready) else { return false }
         observation?.cancel()
+        observation = nil
         _ = await parser.rescanPage()
         _ = await parser.rescanPage()
+        return true
+    }
+
+    private func waitForEntry(_ gate: TestGate<Void>) async -> Bool {
+        defer { gate.onOpen = nil }
+        if gate.isOpen { return true }
+        let entered = expectation(description: "controlled asynchronous operation entered")
+        gate.onOpen = { entered.fulfill() }
+        return await waitForPrerequisite(entered)
+    }
+
+    private func cleanUp(_ parser: VideoParser, controlled: ControlledParser) {
+        parser.suspendDocument()
+        controlled.entered.onOpen = nil
+        controlled.finish.onOpen = nil
+        controlled.finish.open(())
     }
 
     func testSlowAThenBThenADoesNotPopulateReturnedACache() async throws {
         let controlled = ControlledParser(slowFirst: true)
         let registry = VideoSiteParserRegistry(parsers: [controlled])
         let parser = VideoParser(sites: SiteFlags(), registry: registry, websiteDataStore: .nonPersistent())
-        await load(parser, "a")
+        defer { cleanUp(parser, controlled: controlled) }
+        guard await load(parser, "a") else { return }
         let firstGeneration = parser.documentID
         let first = Task { @MainActor in try await parser.parseCurrentPage() }
-        await awaitOpen(controlled.entered)
-        await load(parser, "b")
-        await load(parser, "a")
+        defer { first.cancel() }
+        guard await waitForEntry(controlled.entered) else { return }
+        guard await load(parser, "b") else { return }
+        guard await load(parser, "a") else { return }
         controlled.finish.open(())
         do { _ = try await first.value; XCTFail("Old A must be cancelled") } catch { }
         let fresh = try await parser.parseCurrentPage()
@@ -77,9 +103,11 @@ final class BrowserLifecycleTests: XCTestCase {
         let old = ControlledParser(slowFirst: true)
         let registry = VideoSiteParserRegistry(parsers: [old])
         let parser = VideoParser(sites: SiteFlags(), registry: registry, websiteDataStore: .nonPersistent())
-        await load(parser, "watch")
+        defer { cleanUp(parser, controlled: old) }
+        guard await load(parser, "watch") else { return }
         let pending = Task { @MainActor in try await parser.parseCurrentPage() }
-        await awaitOpen(old.entered)
+        defer { pending.cancel() }
+        guard await waitForEntry(old.entered) else { return }
         let updated = ControlledParser(version: "2")
         registry.setParsers([updated])
         parser.refreshSiteRules()
@@ -95,9 +123,11 @@ final class BrowserLifecycleTests: XCTestCase {
         let second = ControlledParser(identifier: "test.second", version: "second")
         let registry = VideoSiteParserRegistry(parsers: [first, second])
         let parser = VideoParser(sites: SiteFlags(), registry: registry, websiteDataStore: .nonPersistent())
-        await load(parser, "watch")
+        defer { cleanUp(parser, controlled: first) }
+        guard await load(parser, "watch") else { return }
         let pending = Task { @MainActor in try await parser.parseCurrentPage() }
-        await awaitOpen(first.entered)
+        defer { pending.cancel() }
+        guard await waitForEntry(first.entered) else { return }
         registry.move(fromOffsets: IndexSet(integer: 1), toOffset: 0)
         parser.refreshSiteRules()
         first.finish.open(())
@@ -112,10 +142,12 @@ final class BrowserLifecycleTests: XCTestCase {
         let flags = SiteFlags()
         let registry = VideoSiteParserRegistry(parsers: [controlled])
         let parser = VideoParser(sites: flags, registry: registry, websiteDataStore: .nonPersistent())
-        await load(parser, "watch")
+        defer { cleanUp(parser, controlled: controlled) }
+        guard await load(parser, "watch") else { return }
         let generation = parser.documentID
         let pending = Task { @MainActor in try await parser.parseCurrentPage() }
-        await awaitOpen(controlled.entered)
+        defer { pending.cancel() }
+        guard await waitForEntry(controlled.entered) else { return }
         flags.enabled = false
         flags.siteAvailabilityRevision += 1
         XCTAssertFalse(parser.isCurrentDocument(generation), "Disable is effective before a SwiftUI onChange callback")
@@ -131,7 +163,8 @@ final class BrowserLifecycleTests: XCTestCase {
         let controlled = ControlledParser()
         let parser = VideoParser(sites: SiteFlags(), registry: VideoSiteParserRegistry(parsers: [controlled]),
                                  websiteDataStore: .nonPersistent())
-        await load(parser, "a")
+        defer { cleanUp(parser, controlled: controlled) }
+        guard await load(parser, "a") else { return }
         let generation = parser.documentID
         _ = try await parser.browserWebView.evaluateJavaScript("history.pushState({}, '', '/b'); history.pushState({}, '', '/a');")
         do {

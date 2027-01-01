@@ -17,6 +17,15 @@ final class PluginNetworkLoader {
         let blockedRedirect: URL?
     }
 
+    private func stripCrossOriginHeaders(from request: inout URLRequest) {
+        let allowedHeaders = ["accept", "accept-language", "user-agent", "content-type"]
+        let fields = request.allHTTPHeaderFields ?? [:]
+        // Remove fields explicitly instead of replacing the header dictionary.
+        for field in fields.keys where !allowedHeaders.contains(field.lowercased()) {
+            request.setValue(nil, forHTTPHeaderField: field)
+        }
+    }
+
     func load(_ initial: URLRequest, manifest: PluginManifest, page: WebPageContext,
               useCookies: Bool, maxBytes: Int, returnRedirectURL: Bool,
               validate: @MainActor () async throws -> Void, willRequest: @MainActor () throws -> Void = {}, received: @MainActor (Int) throws -> Void) async throws -> Result {
@@ -35,9 +44,7 @@ final class PluginNetworkLoader {
             request.setValue(nil, forHTTPHeaderField: "Cookie")
             request.setValue(nil, forHTTPHeaderField: "Cookie2")
             if url.flatOrigin != initialOrigin {
-                request.allHTTPHeaderFields = request.allHTTPHeaderFields?.filter {
-                    ["accept", "accept-language", "user-agent", "content-type"].contains($0.key.lowercased())
-                }
+                stripCrossOriginHeaders(from: &request)
             }
             if useCookies {
                 guard let sourceURL = page.pageURL, BrowserOrigin.isSame(sourceURL, url),
@@ -74,9 +81,7 @@ final class PluginNetworkLoader {
                 throw PluginError.executionFailed(L("不允许将请求正文重定向到其它来源"))
             }
             if crossesOrigin {
-                next.allHTTPHeaderFields = next.allHTTPHeaderFields?.filter {
-                    ["accept", "accept-language", "user-agent", "content-type"].contains($0.key.lowercased())
-                }
+                stripCrossOriginHeaders(from: &next)
             }
             next.setValue(nil, forHTTPHeaderField: "Cookie")
             request = next

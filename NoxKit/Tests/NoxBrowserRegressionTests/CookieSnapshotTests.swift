@@ -13,15 +13,22 @@ final class CookieSnapshotTests: XCTestCase {
     }
     private func cookie(_ name: String, domain: String, path: String = "/", secure: Bool = false,
                         expires: Date = Date().addingTimeInterval(3600)) throws -> HTTPCookie {
-        try XCTUnwrap(HTTPCookie(properties: [.name: name, .value: "synthetic-placeholder", .domain: domain,
-                                            .path: path, .secure: secure ? "TRUE" : "FALSE", .expires: expires]))
+        var properties: [HTTPCookiePropertyKey: Any] = [.name: name, .value: "synthetic-placeholder",
+                                                       .domain: domain, .path: path, .expires: expires]
+        // Any value for .secure marks the cookie secure, so omit it for HTTP fixtures.
+        if secure { properties[.secure] = "TRUE" }
+        return try XCTUnwrap(HTTPCookie(properties: properties))
     }
     func testSnapshotDoesNotCaptureUnrelatedSitesOrInapplicablePaths() async throws {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         let webView = WKWebView(frame: .zero, configuration: configuration)
-        await set(try cookie("relevant", domain: "allowed.test", path: "/media", secure: true), in: webView)
-        await set(try cookie("domainShared", domain: ".allowed.test", path: "/media"), in: webView)
+        let secureCookie = try cookie("relevant", domain: "allowed.test", path: "/media", secure: true)
+        let domainSharedCookie = try cookie("domainShared", domain: ".allowed.test", path: "/media")
+        XCTAssertTrue(secureCookie.isSecure)
+        XCTAssertFalse(domainSharedCookie.isSecure)
+        await set(secureCookie, in: webView)
+        await set(domainSharedCookie, in: webView)
         await set(try cookie("expired", domain: "allowed.test", path: "/media", expires: Date().addingTimeInterval(-60)), in: webView)
         await set(try cookie("wrongPath", domain: "allowed.test", path: "/account"), in: webView)
         await set(try cookie("unrelated", domain: "other.test"), in: webView)
