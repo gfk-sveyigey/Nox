@@ -1,0 +1,226 @@
+{
+  "dispatch": "ctx_7dd49bb8b291",
+  "task": "task_abb1b7771502",
+  "observedUTC": "2027-01-01T07:47:35.295399+00:00",
+  "baseline": {
+    "branch": "dev",
+    "head": "459c76913cb5583281626836d2f47d4a62bf268e",
+    "index": "empty",
+    "worktree": "clean including untracked"
+  },
+  "finalBranch": "dev",
+  "finalHEAD": "459c76913cb5583281626836d2f47d4a62bf268e",
+  "indexChangedFiles": [],
+  "fullSharedWorktreeStatus": " M .github/workflows/build-and-release.yml\n M .github/workflows/build-dev.yml\n M Nox.xcodeproj/project.pbxproj\n M Nox/AppServices.swift\n M Nox/BackgroundRecovery.swift\n M Nox/ContentView.swift\n M Nox/DownloadLiveActivityManager.swift\n M Nox/IncomingURLRouter.swift\n M Nox/NoxApp.swift\n M Nox/PluginImportCoordinator.swift\n M Nox/Resources/Localizable.xcstrings\n M Nox/Resources/MediaSniffer.js\n M Nox/SharedPluginInbox.swift\n M Nox/Views/Browser/BrowserActions.swift\n M Nox/Views/Browser/StartPage.swift\n M Nox/Views/Browser/VideoBrowserView.swift\n M Nox/Views/Settings/CookieManager.swift\n M Nox/Views/Settings/CookiesView.swift\n M Nox/Views/Settings/KeepAliveSettingsView.swift\n M Nox/Views/Settings/SiteSettingsView.swift\n M NoxKit/Package.swift\n M NoxKit/Sources/NoxActivity/DownloadActivityAttributes.swift\n M NoxKit/Sources/NoxBrowser/BrowserDownloadRequest.swift\n M NoxKit/Sources/NoxBrowser/Scripts/PageURLScript.swift\n M NoxKit/Sources/NoxBrowser/Scripts/YouTubeMediaScript.swift\n M NoxKit/Sources/NoxBrowser/VideoParser+Bridges.swift\n M NoxKit/Sources/NoxBrowser/VideoParser.swift\n M NoxKit/Sources/NoxCore/Models/DownloadMetadata.swift\n M NoxKit/Sources/NoxCore/Models/DownloadRecord.swift\n M NoxKit/Sources/NoxCore/Models/ParsedVideo.swift\n M NoxKit/Sources/NoxCore/Models/VideoVariant.swift\n M NoxKit/Sources/NoxCore/Storage/DownloadStorage.swift\n M NoxKit/Sources/NoxDownload/DownloadManager.swift\n M NoxKit/Sources/NoxDownload/DownloadStateStore.swift\n M NoxKit/Sources/NoxDownload/HLS/HLSCrypto.swift\n M NoxKit/Sources/NoxDownload/HLS/HLSDownloadManager.swift\n M NoxKit/Sources/NoxDownload/HLS/HLSDownloader.swift\n M NoxKit/Sources/NoxDownload/HLS/HLSOutput.swift\n M NoxKit/Sources/NoxDownload/HLS/HLSPlaylist.swift\n M NoxKit/Sources/NoxDownload/Maintenance/CacheMaintenance.swift\n M NoxKit/Sources/NoxDownload/Queue/SegmentScheduler.swift\n M NoxKit/Sources/NoxDownload/Queue/TaskQueue.swift\n M NoxKit/Sources/NoxDownload/Support/BackgroundSessionEvents.swift\n M NoxKit/Sources/NoxDownload/Transfer/FileAssembly.swift\n M NoxKit/Sources/NoxDownload/Transfer/ProgressTracker.swift\n M NoxKit/Sources/NoxDownload/Transfer/RemoteProbe.swift\n M NoxKit/Sources/NoxDownload/Transfer/SegmentCompletion.swift\n M NoxKit/Sources/NoxKeepAlive/AuxiliaryPictureInPicture.swift\n M NoxKit/Sources/NoxKeepAlive/ContinuedProcessingKeepAlive.swift\n M NoxKit/Sources/NoxKeepAlive/KeepAliveCoordinator.swift\n D NoxKit/Sources/NoxKeepAlive/PiPCoexistenceProtection.swift\n D NoxKit/Sources/NoxKeepAlive/PiPHiddenReferenceControls.swift\n M NoxKit/Sources/NoxKeepAlive/PictureInPictureKeepAlive.swift\n M NoxKit/Sources/NoxKeepAlive/SilentAudioKeepAlive.swift\n M NoxKit/Sources/NoxParsing/Plugins/PluginManifest.swift\n M NoxKit/Sources/NoxParsing/Plugins/PluginRuntime.swift\n M NoxKit/Sources/NoxParsing/Plugins/PluginStore.swift\n M NoxKit/Sources/NoxParsing/SiteAvailabilityProviding.swift\n M NoxKit/Sources/NoxParsing/Sniffer/GenericSnifferParser.swift\n M NoxKit/Sources/NoxParsing/Sniffer/SnifferBridge.swift\n M NoxKit/Sources/NoxParsing/Sniffer/SnifferScript.swift\n M NoxKit/Sources/NoxParsing/VideoSiteParserRegistry.swift\n M NoxKit/Sources/NoxParsing/WebPageContext.swift\n M NoxKit/Sources/NoxParsing/YouTube/InnerTubeClient.swift\n M NoxKit/Sources/NoxParsing/YouTube/YouTubeParser.swift\n M NoxKit/Sources/NoxState/AppState.swift\n M NoxLiveActivity/DownloadLiveActivityWidget.swift\n M NoxShare-Info.plist\n M NoxShare/ShareViewController.swift\n M NoxShare/SharedPluginInbox.swift\n?? Nox.xcodeproj/xcshareddata/xcschemes/NoxBrowserRegressionTests.xcscheme\n?? Nox.xcodeproj/xcshareddata/xcschemes/NoxDownloadRegressionTests.xcscheme\n?? Nox.xcodeproj/xcshareddata/xcschemes/NoxPlatformRegressionTests.xcscheme\n?? Nox.xcodeproj/xcshareddata/xcschemes/NoxQualityRegressionTests.xcscheme\n?? Nox.xcodeproj/xcshareddata/xcschemes/NoxRegressionTests.xcscheme\n?? NoxKit/Sources/NoxActivity/PluginTransferStore.swift\n?? NoxKit/Sources/NoxCore/Models/DownloadRequestContext.swift\n?? NoxKit/Sources/NoxCore/Models/DownloadResourceIdentity.swift\n?? NoxKit/Sources/NoxCore/Storage/DownloadCommitStore.swift\n?? NoxKit/Sources/NoxCore/Storage/DownloadRecordStore.swift\n?? NoxKit/Sources/NoxCore/Storage/DownloadRunGuard.swift\n?? NoxKit/Sources/NoxDownload/HLS/HLSMediaValidation.swift\n?? NoxKit/Sources/NoxDownload/Queue/DownloadExecutionPolicy.swift\n?? NoxKit/Sources/NoxDownload/Support/DownloadRecovery.swift\n?? NoxKit/Sources/NoxDownload/Support/DownloadTaskIdentity.swift\n?? NoxKit/Sources/NoxDownload/Transfer/DownloadFileValidation.swift\n?? NoxKit/Sources/NoxDownload/Transfer/DownloadHTTPClient.swift\n?? NoxKit/Sources/NoxKeepAlive/KeepAliveExecutionState.swift\n?? NoxKit/Sources/NoxParsing/CredentialCaptureFence.swift\n?? NoxKit/Sources/NoxParsing/PageDocumentScript.swift\n?? NoxKit/Sources/NoxParsing/PageOperationIdentity.swift\n?? NoxKit/Sources/NoxParsing/Plugins/PluginImportReview.swift\n?? NoxKit/Sources/NoxParsing/Plugins/PluginImportScanState.swift\n?? NoxKit/Sources/NoxParsing/Plugins/PluginNetworkLoader.swift\n?? NoxKit/Tests/\n?? browser-p1-verification/\n?? platform/\n?? quality/\n",
+  "fullSharedTrackedStat": " .github/workflows/build-and-release.yml            | 211 ++---\n .github/workflows/build-dev.yml                    | 138 ++--\n Nox.xcodeproj/project.pbxproj                      |  84 +-\n Nox/AppServices.swift                              |  10 +\n Nox/BackgroundRecovery.swift                       |  25 +-\n Nox/ContentView.swift                              |   6 +-\n Nox/DownloadLiveActivityManager.swift              |  24 +-\n Nox/IncomingURLRouter.swift                        |  61 +-\n Nox/NoxApp.swift                                   |   3 +\n Nox/PluginImportCoordinator.swift                  | 442 ++++------\n Nox/Resources/Localizable.xcstrings                | 896 ++++++++++++++++++++\n Nox/Resources/MediaSniffer.js                      |  10 +-\n Nox/SharedPluginInbox.swift                        |  57 +-\n Nox/Views/Browser/BrowserActions.swift             | 213 ++---\n Nox/Views/Browser/StartPage.swift                  |   2 +\n Nox/Views/Browser/VideoBrowserView.swift           |  39 +-\n Nox/Views/Settings/CookieManager.swift             |  54 +-\n Nox/Views/Settings/CookiesView.swift               |  22 +-\n Nox/Views/Settings/KeepAliveSettingsView.swift     |  75 +-\n Nox/Views/Settings/SiteSettingsView.swift          |   9 +\n NoxKit/Package.swift                               |  20 +\n .../NoxActivity/DownloadActivityAttributes.swift   |   6 +-\n .../NoxBrowser/BrowserDownloadRequest.swift        |  61 +-\n .../Sources/NoxBrowser/Scripts/PageURLScript.swift |   4 +-\n .../NoxBrowser/Scripts/YouTubeMediaScript.swift    |  17 +-\n .../Sources/NoxBrowser/VideoParser+Bridges.swift   |  57 +-\n NoxKit/Sources/NoxBrowser/VideoParser.swift        | 270 +++++--\n .../Sources/NoxCore/Models/DownloadMetadata.swift  |  16 +\n NoxKit/Sources/NoxCore/Models/DownloadRecord.swift |   1 +\n NoxKit/Sources/NoxCore/Models/ParsedVideo.swift    |   4 +-\n NoxKit/Sources/NoxCore/Models/VideoVariant.swift   |   4 +-\n .../Sources/NoxCore/Storage/DownloadStorage.swift  |  80 +-\n NoxKit/Sources/NoxDownload/DownloadManager.swift   | 105 ++-\n .../Sources/NoxDownload/DownloadStateStore.swift   |   3 +\n NoxKit/Sources/NoxDownload/HLS/HLSCrypto.swift     |   9 +-\n .../NoxDownload/HLS/HLSDownloadManager.swift       | 223 ++---\n NoxKit/Sources/NoxDownload/HLS/HLSDownloader.swift | 697 +++-------------\n NoxKit/Sources/NoxDownload/HLS/HLSOutput.swift     |  91 +--\n NoxKit/Sources/NoxDownload/HLS/HLSPlaylist.swift   | 180 ++---\n .../NoxDownload/Maintenance/CacheMaintenance.swift |  10 +-\n .../NoxDownload/Queue/SegmentScheduler.swift       |  75 +-\n NoxKit/Sources/NoxDownload/Queue/TaskQueue.swift   |  49 +-\n .../Support/BackgroundSessionEvents.swift          |   9 +-\n .../NoxDownload/Transfer/FileAssembly.swift        | 150 +---\n .../NoxDownload/Transfer/ProgressTracker.swift     |   2 +-\n .../Sources/NoxDownload/Transfer/RemoteProbe.swift | 127 +--\n .../NoxDownload/Transfer/SegmentCompletion.swift   | 378 +++------\n .../NoxKeepAlive/AuxiliaryPictureInPicture.swift   |  19 +-\n .../ContinuedProcessingKeepAlive.swift             |  43 +-\n .../NoxKeepAlive/KeepAliveCoordinator.swift        | 120 ++-\n .../NoxKeepAlive/PiPCoexistenceProtection.swift    | 367 ---------\n .../NoxKeepAlive/PiPHiddenReferenceControls.swift  | 122 ---\n .../NoxKeepAlive/PictureInPictureKeepAlive.swift   | 897 +++++----------------\n .../NoxKeepAlive/SilentAudioKeepAlive.swift        |  38 +-\n .../NoxParsing/Plugins/PluginManifest.swift        |  12 +-\n .../Sources/NoxParsing/Plugins/PluginRuntime.swift | 257 +++---\n .../Sources/NoxParsing/Plugins/PluginStore.swift   |  57 +-\n .../NoxParsing/SiteAvailabilityProviding.swift     |   5 +\n .../NoxParsing/Sniffer/GenericSnifferParser.swift  |   2 +\n .../Sources/NoxParsing/Sniffer/SnifferBridge.swift |  41 +-\n .../Sources/NoxParsing/Sniffer/SnifferScript.swift |   6 +-\n .../NoxParsing/VideoSiteParserRegistry.swift       |  12 +-\n NoxKit/Sources/NoxParsing/WebPageContext.swift     | 160 ++--\n .../NoxParsing/YouTube/InnerTubeClient.swift       |  13 +-\n .../Sources/NoxParsing/YouTube/YouTubeParser.swift |   6 +\n NoxKit/Sources/NoxState/AppState.swift             |  90 ++-\n NoxLiveActivity/DownloadLiveActivityWidget.swift   |   7 +\n NoxShare-Info.plist                                |   2 +-\n NoxShare/ShareViewController.swift                 | 408 +++++-----\n NoxShare/SharedPluginInbox.swift                   |  65 +-\n 70 files changed, 3703 insertions(+), 4075 deletions(-)\n",
+  "ownedTrackedFiles": [
+    "Nox/PluginImportCoordinator.swift",
+    "Nox/Resources/MediaSniffer.js",
+    "Nox/Views/Browser/BrowserActions.swift",
+    "Nox/Views/Browser/StartPage.swift",
+    "Nox/Views/Browser/VideoBrowserView.swift",
+    "Nox/Views/Settings/CookieManager.swift",
+    "Nox/Views/Settings/CookiesView.swift",
+    "Nox/Views/Settings/SiteSettingsView.swift",
+    "NoxKit/Sources/NoxBrowser/BrowserDownloadRequest.swift",
+    "NoxKit/Sources/NoxBrowser/Scripts/PageURLScript.swift",
+    "NoxKit/Sources/NoxBrowser/Scripts/YouTubeMediaScript.swift",
+    "NoxKit/Sources/NoxBrowser/VideoParser+Bridges.swift",
+    "NoxKit/Sources/NoxBrowser/VideoParser.swift",
+    "NoxKit/Sources/NoxCore/Models/ParsedVideo.swift",
+    "NoxKit/Sources/NoxCore/Models/VideoVariant.swift",
+    "NoxKit/Sources/NoxParsing/Plugins/PluginManifest.swift",
+    "NoxKit/Sources/NoxParsing/Plugins/PluginRuntime.swift",
+    "NoxKit/Sources/NoxParsing/Plugins/PluginStore.swift",
+    "NoxKit/Sources/NoxParsing/SiteAvailabilityProviding.swift",
+    "NoxKit/Sources/NoxParsing/Sniffer/GenericSnifferParser.swift",
+    "NoxKit/Sources/NoxParsing/Sniffer/SnifferBridge.swift",
+    "NoxKit/Sources/NoxParsing/Sniffer/SnifferScript.swift",
+    "NoxKit/Sources/NoxParsing/VideoSiteParserRegistry.swift",
+    "NoxKit/Sources/NoxParsing/WebPageContext.swift",
+    "NoxKit/Sources/NoxParsing/YouTube/InnerTubeClient.swift",
+    "NoxKit/Sources/NoxParsing/YouTube/YouTubeParser.swift"
+  ],
+  "ownedTrackedNumstat": {
+    "Nox/PluginImportCoordinator.swift": {
+      "added": 144,
+      "deleted": 298
+    },
+    "Nox/Resources/MediaSniffer.js": {
+      "added": 8,
+      "deleted": 2
+    },
+    "Nox/Views/Browser/BrowserActions.swift": {
+      "added": 109,
+      "deleted": 104
+    },
+    "Nox/Views/Browser/StartPage.swift": {
+      "added": 2,
+      "deleted": 0
+    },
+    "Nox/Views/Browser/VideoBrowserView.swift": {
+      "added": 35,
+      "deleted": 4
+    },
+    "Nox/Views/Settings/CookieManager.swift": {
+      "added": 32,
+      "deleted": 22
+    },
+    "Nox/Views/Settings/CookiesView.swift": {
+      "added": 17,
+      "deleted": 5
+    },
+    "Nox/Views/Settings/SiteSettingsView.swift": {
+      "added": 9,
+      "deleted": 0
+    },
+    "NoxKit/Sources/NoxBrowser/BrowserDownloadRequest.swift": {
+      "added": 35,
+      "deleted": 26
+    },
+    "NoxKit/Sources/NoxBrowser/Scripts/PageURLScript.swift": {
+      "added": 2,
+      "deleted": 2
+    },
+    "NoxKit/Sources/NoxBrowser/Scripts/YouTubeMediaScript.swift": {
+      "added": 15,
+      "deleted": 2
+    },
+    "NoxKit/Sources/NoxBrowser/VideoParser+Bridges.swift": {
+      "added": 22,
+      "deleted": 35
+    },
+    "NoxKit/Sources/NoxBrowser/VideoParser.swift": {
+      "added": 222,
+      "deleted": 48
+    },
+    "NoxKit/Sources/NoxCore/Models/ParsedVideo.swift": {
+      "added": 3,
+      "deleted": 1
+    },
+    "NoxKit/Sources/NoxCore/Models/VideoVariant.swift": {
+      "added": 3,
+      "deleted": 1
+    },
+    "NoxKit/Sources/NoxParsing/Plugins/PluginManifest.swift": {
+      "added": 7,
+      "deleted": 5
+    },
+    "NoxKit/Sources/NoxParsing/Plugins/PluginRuntime.swift": {
+      "added": 161,
+      "deleted": 96
+    },
+    "NoxKit/Sources/NoxParsing/Plugins/PluginStore.swift": {
+      "added": 47,
+      "deleted": 10
+    },
+    "NoxKit/Sources/NoxParsing/SiteAvailabilityProviding.swift": {
+      "added": 5,
+      "deleted": 0
+    },
+    "NoxKit/Sources/NoxParsing/Sniffer/GenericSnifferParser.swift": {
+      "added": 2,
+      "deleted": 0
+    },
+    "NoxKit/Sources/NoxParsing/Sniffer/SnifferBridge.swift": {
+      "added": 36,
+      "deleted": 5
+    },
+    "NoxKit/Sources/NoxParsing/Sniffer/SnifferScript.swift": {
+      "added": 3,
+      "deleted": 3
+    },
+    "NoxKit/Sources/NoxParsing/VideoSiteParserRegistry.swift": {
+      "added": 9,
+      "deleted": 3
+    },
+    "NoxKit/Sources/NoxParsing/WebPageContext.swift": {
+      "added": 112,
+      "deleted": 48
+    },
+    "NoxKit/Sources/NoxParsing/YouTube/InnerTubeClient.swift": {
+      "added": 9,
+      "deleted": 4
+    },
+    "NoxKit/Sources/NoxParsing/YouTube/YouTubeParser.swift": {
+      "added": 6,
+      "deleted": 0
+    }
+  },
+  "ownedNewProductionFiles": [
+    "NoxKit/Sources/NoxParsing/CredentialCaptureFence.swift",
+    "NoxKit/Sources/NoxParsing/PageDocumentScript.swift",
+    "NoxKit/Sources/NoxParsing/PageOperationIdentity.swift",
+    "NoxKit/Sources/NoxParsing/Plugins/PluginImportReview.swift",
+    "NoxKit/Sources/NoxParsing/Plugins/PluginImportScanState.swift",
+    "NoxKit/Sources/NoxParsing/Plugins/PluginNetworkLoader.swift"
+  ],
+  "ownedNewTestFiles": [
+    "NoxKit/Tests/NoxBrowserRegressionTests/BrowserLifecycleTests.swift",
+    "NoxKit/Tests/NoxBrowserRegressionTests/CookieSnapshotTests.swift",
+    "NoxKit/Tests/NoxBrowserRegressionTests/CredentialFenceTests.swift",
+    "NoxKit/Tests/NoxBrowserRegressionTests/PageIdentityTests.swift",
+    "NoxKit/Tests/NoxBrowserRegressionTests/PluginImportReviewTests.swift",
+    "NoxKit/Tests/NoxBrowserRegressionTests/PluginImportScanStateTests.swift",
+    "NoxKit/Tests/NoxBrowserRegressionTests/PluginNetworkTests.swift",
+    "NoxKit/Tests/NoxBrowserRegressionTests/PluginRuntimeTests.swift",
+    "NoxKit/Tests/NoxBrowserRegressionTests/TestSupport.swift"
+  ],
+  "ownedNewVerificationFiles": [
+    "browser-p1-verification/README.md",
+    "browser-p1-verification/bridge-tests.cjs",
+    "browser-p1-verification/final-workspace.json",
+    "browser-p1-verification/js-test-results.txt",
+    "browser-p1-verification/localization-keys.json",
+    "browser-p1-verification/swift-syntax-results.txt",
+    "browser-p1-verification/swift-syntax.cjs"
+  ],
+  "ownedCounts": {
+    "trackedFiles": 26,
+    "trackedAdded": 1055,
+    "trackedDeleted": 724,
+    "newProductionFiles": 6,
+    "newProductionLines": 377,
+    "newTestFiles": 9,
+    "newTestLines": 742,
+    "newVerificationFiles": 7
+  },
+  "verification": {
+    "javascript": {
+      "command": "node --test browser-p1-verification/bridge-tests.cjs",
+      "passed": 7,
+      "failed": 0
+    },
+    "swiftSyntax": {
+      "command": "node browser-p1-verification/swift-syntax.cjs",
+      "files": 59,
+      "errorNodes": 0,
+      "typecheck": false
+    },
+    "gitDiffCheck": {
+      "exitCode": 0,
+      "output": ""
+    },
+    "appleTests": {
+      "authoredTests": 31,
+      "executed": false
+    },
+    "tools": {
+      "node": "/usr/bin/node",
+      "swift": null,
+      "swiftc": null,
+      "xcodebuild": null
+    },
+    "catalogRequiredKeys": 31,
+    "catalogStaticLanguageCoverage": {
+      "en": 31,
+      "de": 31,
+      "fr": 31,
+      "ko": 31
+    }
+  },
+  "externalRemaining": [
+    "Download session-cookie disk sanitation/restart evidence is agreed and owned by download worker; final implementation evidence not received.",
+    "Apple typecheck/build/31 native tests and UI/device integration are pending quality Actions."
+  ]
+}

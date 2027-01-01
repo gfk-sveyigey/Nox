@@ -1,0 +1,36 @@
+<?xml version='1.0' encoding='utf-8'?>
+<Scheme LastUpgradeVersion="2600" version="1.7">
+  <BuildAction parallelizeBuildables="YES" buildImplicitDependencies="YES">
+    <BuildActionEntries>
+      <BuildActionEntry buildForTesting="YES" buildForRunning="NO" buildForProfiling="NO" buildForArchiving="NO" buildForAnalyzing="YES">
+        <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="F30000010000000000001000" BuildableName="NoxQualityRegressionTests.xctest" BlueprintName="NoxQualityRegressionTests" ReferencedContainer="container:Nox.xcodeproj" />
+      </BuildActionEntry>
+      <BuildActionEntry buildForTesting="YES" buildForRunning="NO" buildForProfiling="NO" buildForArchiving="NO" buildForAnalyzing="YES">
+        <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="F30000010000000000002000" BuildableName="NoxDownloadRegressionTests.xctest" BlueprintName="NoxDownloadRegressionTests" ReferencedContainer="container:Nox.xcodeproj" />
+      </BuildActionEntry>
+      <BuildActionEntry buildForTesting="YES" buildForRunning="NO" buildForProfiling="NO" buildForArchiving="NO" buildForAnalyzing="YES">
+        <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="F30000010000000000003000" BuildableName="NoxBrowserRegressionTests.xctest" BlueprintName="NoxBrowserRegressionTests" ReferencedContainer="container:Nox.xcodeproj" />
+      </BuildActionEntry>
+      <BuildActionEntry buildForTesting="YES" buildForRunning="NO" buildForProfiling="NO" buildForArchiving="NO" buildForAnalyzing="YES">
+        <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="F30000010000000000004000" BuildableName="NoxPlatformRegressionTests.xctest" BlueprintName="NoxPlatformRegressionTests" ReferencedContainer="container:Nox.xcodeproj" />
+      </BuildActionEntry>
+    </BuildActionEntries>
+  </BuildAction>
+  <TestAction buildConfiguration="Debug" selectedDebuggerIdentifier="Xcode.DebuggerFoundation.Debugger.LLDB" selectedLauncherIdentifier="Xcode.IDEFoundation.Launcher.PosixSpawn" shouldUseLaunchSchemeArgsEnv="YES">
+    <Testables>
+      <TestableReference skipped="NO" parallelizable="NO">
+        <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="F30000010000000000001000" BuildableName="NoxQualityRegressionTests.xctest" BlueprintName="NoxQualityRegressionTests" ReferencedContainer="container:Nox.xcodeproj" />
+      </TestableReference>
+      <TestableReference skipped="NO" parallelizable="NO">
+        <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="F30000010000000000002000" BuildableName="NoxDownloadRegressionTests.xctest" BlueprintName="NoxDownloadRegressionTests" ReferencedContainer="container:Nox.xcodeproj" />
+      </TestableReference>
+      <TestableReference skipped="NO" parallelizable="NO">
+        <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="F30000010000000000003000" BuildableName="NoxBrowserRegressionTests.xctest" BlueprintName="NoxBrowserRegressionTests" ReferencedContainer="container:Nox.xcodeproj" />
+      </TestableReference>
+      <TestableReference skipped="NO" parallelizable="NO">
+        <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="F30000010000000000004000" BuildableName="NoxPlatformRegressionTests.xctest" BlueprintName="NoxPlatformRegressionTests" ReferencedContainer="container:Nox.xcodeproj" />
+      </TestableReference>
+    </Testables>
+  </TestAction>
+  <AnalyzeAction buildConfiguration="Debug" />
+</Scheme>

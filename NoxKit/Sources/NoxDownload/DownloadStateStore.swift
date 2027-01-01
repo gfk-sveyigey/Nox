@@ -36,6 +36,9 @@ public protocol DownloadStateStore: AnyObject {
     func updateDownload(_ record: DownloadRecord, persist: Bool)
     func removeDownload(_ record: DownloadRecord)
     func clearFinishedDownloads()
+    var downloadCredentialGeneration: UUID { get }
+    @discardableResult func revokeDownloadCredentials() -> Bool
+    @discardableResult func persistDownloadsReliably() -> Bool
     func persist()
 }
 

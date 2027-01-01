@@ -7,7 +7,9 @@ import NoxParsing
 import NoxDownload
 import NoxState
 
+@MainActor
 enum CookieManager {
+    static var revokeDownloadCredentials: (() -> Bool)?
     struct Group: Identifiable {
         let domain: String
         let count: Int
@@ -39,39 +41,47 @@ enum CookieManager {
             }
     }
 
-    /// 只删除某个站点的 Cookie。
-    static func delete(domain: String) async {
+    @discardableResult
+    static func delete(domain: String) async -> Bool {
         await delete(domains: [domain])
     }
 
-    /// 批量删除多个站点的 Cookie。
-    static func delete(domains: Set<String>) async {
-        let cookies = await allCookies().filter {
-            domains.contains(displayDomain($0.domain))
-        }
-        for cookie in cookies {
-            await delete(cookie: cookie)
+    @discardableResult
+    static func delete(domains: Set<String>) async -> Bool {
+        await clearing {
+            let cookies = await allCookies().filter { domains.contains(displayDomain($0.domain)) }
+            for cookie in cookies { await deleteFromStore(cookie) }
         }
     }
 
-    /// 删除单个 Cookie。
-    static func delete(cookie: HTTPCookie) async {
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            WKWebsiteDataStore.default().httpCookieStore.delete(cookie) {
-                continuation.resume()
+    @discardableResult
+    static func delete(cookie: HTTPCookie) async -> Bool {
+        await clearing { await deleteFromStore(cookie) }
+    }
+
+    @discardableResult
+    static func clearAll() async -> Bool {
+        await clearing {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                WKWebsiteDataStore.default().removeData(ofTypes: [WKWebsiteDataTypeCookies], modifiedSince: .distantPast) {
+                    continuation.resume()
+                }
             }
         }
     }
 
-    /// 清空所有 Cookie（不影响本地存储、网页缓存等其它网站数据）。
-    static func clearAll() async {
+    private static func clearing(_ operation: () async -> Void) async -> Bool {
+        let clearance = CredentialCaptureFence.shared.beginClearing()
+        defer { CredentialCaptureFence.shared.endClearing(clearance) }
+        // No await between closing the capture gate and synchronous persisted revocation.
+        guard let revokeDownloadCredentials, revokeDownloadCredentials() else { return false }
+        await operation()
+        return true
+    }
+
+    private static func deleteFromStore(_ cookie: HTTPCookie) async {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            WKWebsiteDataStore.default().removeData(
-                ofTypes: [WKWebsiteDataTypeCookies],
-                modifiedSince: .distantPast
-            ) {
-                continuation.resume()
-            }
+            WKWebsiteDataStore.default().httpCookieStore.delete(cookie) { continuation.resume() }
         }
     }
 

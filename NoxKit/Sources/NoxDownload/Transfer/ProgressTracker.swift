@@ -86,7 +86,7 @@ extension DownloadManager {
             // 调度器没有对应 run 的情况，交给下一次 reconcile 自愈。
             guard runTokens[id] != nil else { continue }
 
-            let isHLS = record.format.lowercased() == "m3u8"
+            let isHLS = record.format.lowercased() == "m3u8" && record.metadata?.isWebpageDownload != true
 
             let received: Int64
             let total: Int64
@@ -169,6 +169,7 @@ extension DownloadManager {
     /// 不能只依赖 RunLoop 定时器；否则 App 再次挂起前，下载记录和
     /// Live Activity 都会停在上一帧。与定时器共用 1 秒限频。
     func publishProgressIfNeeded() {
+        guard systemServicesEnabled else { return }
         let now = SpeedMeter.now()
         guard now - lastProgressPublishTime >= 0.9 else { return }
         tickProgress()

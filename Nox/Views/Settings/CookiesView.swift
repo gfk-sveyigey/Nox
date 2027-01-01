@@ -12,6 +12,7 @@ struct CookiesView: View {
     @State var groups: [CookieManager.Group] = []
     @State var isLoading = true
     @State var showingClearConfirmation = false
+    @State var credentialCleanupFailed = false
     @State var showingDeleteConfirmation = false
     @State var editMode: EditMode = .inactive
     @State var selection = Set<String>()
@@ -57,6 +58,11 @@ struct CookiesView: View {
         .onPreferenceChange(CookieRowFrameKey.self) { rowFrames = $0 }
         .navigationTitle(L("Cookie 管理"))
         .navigationBarTitleDisplayMode(.inline)
+        .alert(L("Cookie 清理未完成"), isPresented: $credentialCleanupFailed) {
+            Button(L("确定"), role: .cancel) {}
+        } message: {
+            Text(L("无法撤回已保存的下载凭证，Cookie 尚未删除。请重试。"))
+        }
         .navigationBarBackButtonHidden(editMode.isEditing)
         .toolbar { toolbarContent }
         .onChange(of: editMode) { _, newValue in
@@ -74,7 +80,7 @@ struct CookiesView: View {
             Button(L("取消"), role: .cancel) {}
             Button(L("清空"), role: .destructive) {
                 Task {
-                    await CookieManager.clearAll()
+                    credentialCleanupFailed = !(await CookieManager.clearAll())
                     await reload()
                 }
             }
@@ -108,7 +114,7 @@ struct CookiesView: View {
                 .swipeActions(edge: .trailing) {
                     Button(role: .destructive) {
                         Task {
-                            await CookieManager.delete(domain: group.domain)
+                            credentialCleanupFailed = !(await CookieManager.delete(domain: group.domain))
                             await reload()
                         }
                     } label: {
@@ -215,7 +221,7 @@ struct CookiesView: View {
         selection.removeAll()
         withAnimation { editMode = .inactive }
         Task {
-            await CookieManager.delete(domains: domains)
+            credentialCleanupFailed = !(await CookieManager.delete(domains: domains))
             await reload()
         }
     }
@@ -229,6 +235,7 @@ struct CookieDomainView: View {
     @State var cookies: [HTTPCookie] = []
     @State var isLoading = true
     @State var showingClearConfirmation = false
+    @State var credentialCleanupFailed = false
 
     var body: some View {
         List {
@@ -251,7 +258,7 @@ struct CookieDomainView: View {
                             .swipeActions(edge: .trailing) {
                                 Button(role: .destructive) {
                                     Task {
-                                        await CookieManager.delete(cookie: cookie)
+                                        credentialCleanupFailed = !(await CookieManager.delete(cookie: cookie))
                                         await reload()
                                     }
                                 } label: {
@@ -266,6 +273,11 @@ struct CookieDomainView: View {
         }
         .navigationTitle(domain)
         .navigationBarTitleDisplayMode(.inline)
+        .alert(L("Cookie 清理未完成"), isPresented: $credentialCleanupFailed) {
+            Button(L("确定"), role: .cancel) {}
+        } message: {
+            Text(L("无法撤回已保存的下载凭证，Cookie 尚未删除。请重试。"))
+        }
         .task { await reload() }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -294,7 +306,7 @@ struct CookieDomainView: View {
             Button(L("取消"), role: .cancel) {}
             Button(L("删除"), role: .destructive) {
                 Task {
-                    await CookieManager.delete(domain: domain)
+                    credentialCleanupFailed = !(await CookieManager.delete(domain: domain))
                     await reload()
                 }
             }

@@ -19,6 +19,8 @@ public struct DownloadActivityAttributes: ActivityAttributes {
         public var currentTitle: String
         /// 内容生成时间，便于界面判断是否过旧。
         public var updatedAt: Date
+        /// Optional for decoding activities created before execution-state labels.
+        public var executionStatus: String?
 
         public init(
             progress: Double,
@@ -26,7 +28,8 @@ public struct DownloadActivityAttributes: ActivityAttributes {
             downloadingCount: Int,
             bytesPerSecond: Double,
             currentTitle: String,
-            updatedAt: Date = .now
+            updatedAt: Date = .now,
+            executionStatus: String? = nil
         ) {
             self.progress = min(max(progress, 0), 1)
             self.activeCount = max(activeCount, 0)
@@ -34,6 +37,7 @@ public struct DownloadActivityAttributes: ActivityAttributes {
             self.bytesPerSecond = max(bytesPerSecond, 0)
             self.currentTitle = currentTitle
             self.updatedAt = updatedAt
+            self.executionStatus = executionStatus
         }
     }
 

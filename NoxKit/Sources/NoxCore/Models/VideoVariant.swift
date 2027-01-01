@@ -7,8 +7,10 @@ public struct VideoVariant: Identifiable, Codable, Hashable {
     public let url: URL
     public let suggestedTitle: String?
     public let metadata: DownloadMetadata?
+    public let sourceDocumentID: UUID?
 
-    public init(id: UUID = UUID(), quality: String, format: String, url: URL, metadata: DownloadMetadata? = nil, suggestedTitle: String? = nil) {
+    public init(id: UUID = UUID(), quality: String, format: String, url: URL, metadata: DownloadMetadata? = nil, suggestedTitle: String? = nil, sourceDocumentID: UUID? = nil) {
+        self.sourceDocumentID = sourceDocumentID
         self.suggestedTitle = suggestedTitle
         self.metadata = metadata
         self.id = id

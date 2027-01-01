@@ -6,10 +6,10 @@ enum KeepAliveError: Error, LocalizedError {
     case unsupported(String)
     /// 设备本身支持，但当前时刻拿不到启动条件（例如没有前台窗口）。
     case unavailable(String)
-    /// 画中画能启动，但共存保护装不上（系统内部接口不可用）。
+    /// 公开接口不能保证跨 App 共存，用户选择不尝试替换现有 PiP。
     case coexistenceUnavailable(String)
 
-    /// 是否是「共存保护不可用」——协调器据此走用户选定的兜底方案。
+    /// 保留既有错误分类名称，协调器据此执行用户选定的公开降级策略。
     var isCoexistenceUnavailable: Bool {
         if case .coexistenceUnavailable = self { return true }
         return false

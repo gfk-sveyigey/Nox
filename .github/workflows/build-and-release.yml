@@ -2,159 +2,126 @@ name: Build & Release
 
 on:
   pull_request:
-    branches: [ main ]
-    types: [ closed ]
+    branches: [main]
+    types: [closed]
 
 permissions:
   contents: write
+
+concurrency:
+  group: nox-release-main
+  cancel-in-progress: false
 
 jobs:
   build-and-release:
     if: github.event.pull_request.merged == true
     runs-on: macos-26
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      NOX_EXPECTED_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+      PYTHONDONTWRITEBYTECODE: '1'
 
     steps:
-      - name: Checkout
+      - name: Checkout exact merged commit
+        id: checkout
         uses: actions/checkout@v4
         with:
-          ref: main
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
           fetch-depth: 0
+          persist-credentials: false
 
-      - name: Select Xcode 26
+      - name: Record and validate merge SHA, event and version
+        id: context
+        run: python3 quality/ci/nox_ci.py context --channel release
+
+      - name: Reject an existing version instead of reporting a skipped build as success
+        env:
+          NOX_RELEASE_TAG: ${{ steps.context.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if git show-ref --verify --quiet "refs/tags/$NOX_RELEASE_TAG"; then
+            echo '::error::This version tag already exists; use a new VERSION. No existing release is overwritten.'
+            exit 1
+          fi
+
+      - name: Select Xcode 26.6
         uses: maxim-lobanov/setup-xcode@v1
         with:
           xcode-version: '26.6'
 
-      - name: Validate Info.plist
+      - name: Record actual runner, Xcode, Swift and SDKs
+        run: python3 quality/ci/nox_ci.py environment
+
+      - name: Verify delivery gate rejection behavior
         run: |
-          set -e
-          test -f Info.plist || { echo "::error::Info.plist not found"; exit 1; }
-          plutil -lint Info.plist
-          # 关键键必须是真正的布尔 true
-          plutil -extract UIFileSharingEnabled raw Info.plist | grep -qx true \
-            || { echo "::error::UIFileSharingEnabled must be <true/>"; exit 1; }
-          plutil -extract LSSupportsOpeningDocumentsInPlace raw Info.plist | grep -qx true \
-            || { echo "::error::LSSupportsOpeningDocumentsInPlace must be <true/>"; exit 1; }
+          set -euo pipefail
+          python3 -m unittest discover -s quality/ci -p test_checks.py -v 2>&1 | tee build/quality/delivery-gate-tests.log
 
-      - name: Read version
-        id: version
-        run: |
-          set -e
-          if [ ! -f VERSION ]; then
-            echo "::error::VERSION file not found in repository root"
-            exit 1
-          fi
+      - name: Run all four regression targets on an installed iOS Simulator
+        run: python3 quality/ci/nox_ci.py tests --project Nox.xcodeproj --scheme NoxRegressionTests
 
-          RAW=$(tr -d '[:space:]' < VERSION)
-          if [ -z "$RAW" ]; then
-            echo "::error::VERSION file is empty"
-            exit 1
-          fi
+      - name: Verify actual signing settings and build unsigned Release device app
+        run: python3 quality/ci/nox_ci.py build
 
-          if ! echo "$RAW" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'; then
-            echo "::error::VERSION '$RAW' is not a valid semver"
-            exit 1
-          fi
+      - name: Package Payload and verify IPA, extensions, resources and versions
+        run: python3 quality/ci/nox_ci.py package
 
-          echo "raw=$RAW" >> "$GITHUB_OUTPUT"
-          echo "tag=v$RAW" >> "$GITHUB_OUTPUT"
-          echo "Version: $RAW"
+      - name: Upload verified candidate and manifest
+        id: candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.context.outputs.artifact_name }}
+          path: build/delivery/
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
 
-      - name: Check existing tag
-        id: check
-        run: |
-          set -e
-          TAG="${{ steps.version.outputs.tag }}"
-          if git rev-parse "refs/tags/$TAG" >/dev/null 2>&1; then
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-            echo "Tag $TAG already exists; skipping release."
-          else
-            echo "exists=false" >> "$GITHUB_OUTPUT"
-            echo "Tag $TAG does not exist; will release."
-          fi
+      - name: Record artifact ZIP digest separately from IPA digest
+        env:
+          NOX_ARTIFACT_ID: ${{ steps.candidate.outputs.artifact-id }}
+          NOX_ARTIFACT_DIGEST: ${{ steps.candidate.outputs.artifact-digest }}
+          NOX_ARTIFACT_URL: ${{ steps.candidate.outputs.artifact-url }}
+        run: python3 quality/ci/nox_ci.py receipt
 
-      - name: Save PR body
-        if: steps.check.outputs.exists == 'false'
+      - name: Prepare release notes with exact source and IPA hash
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
         run: |
-          set -e
-          mkdir -p build
-          if [ -z "$PR_BODY" ]; then
-            printf '_No description provided._\n' > build/PR_BODY.md
-          else
-            printf '%s\n' "$PR_BODY" > build/PR_BODY.md
-          fi
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          manifest = json.loads(Path('build/delivery/manifest.json').read_text())
+          source = manifest['source']
+          body = os.environ.get('PR_BODY') or '_No description provided._'
+          body += '\n\nSource: ' + source['checkout_sha'] + '\n\nIPA SHA-256: ' + manifest['ipa']['sha256'] + '\n'
+          body += '\nUnsigned build plus Payload packaging; signing, installation and device acceptance are separate.\n'
+          Path('build/PR_BODY.md').write_text(body)
+          PY
 
-      - name: Build unsigned iOS app
-        if: steps.check.outputs.exists == 'false'
-        run: |
-          set -e
-          rm -rf build/DerivedData
-
-          xcodebuild \
-            -project Nox.xcodeproj \
-            -scheme Nox \
-            -sdk iphoneos \
-            -configuration Release \
-            -destination 'generic/platform=iOS' \
-            -derivedDataPath build/DerivedData \
-            MARKETING_VERSION='${{ steps.version.outputs.raw }}' \
-            CURRENT_PROJECT_VERSION='${{ github.run_number }}' \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            build
-
-      - name: Package unsigned IPA
-        if: steps.check.outputs.exists == 'false'
-        run: |
-          set -e
-          APP="build/DerivedData/Build/Products/Release-iphoneos/Nox.app"
-          IPA="build/Nox-${{ steps.version.outputs.raw }}-unsigned.ipa"
-
-          test -d "$APP"
-          rm -rf build/Payload "$IPA"
-          mkdir -p build/Payload
-          cp -R "$APP" build/Payload/Nox.app
-
-          cd build
-          /usr/bin/zip -qry "$(basename "$IPA")" Payload
-          cd ..
-          rm -rf build/Payload
-
-          test -f "$IPA"
-          ls -lh "$IPA"
-
-      - name: Calculate SHA256
-        if: steps.check.outputs.exists == 'false'
-        run: |
-          set -e
-          IPA="build/Nox-${{ steps.version.outputs.raw }}-unsigned.ipa"
-          SHA256=$(shasum -a 256 "$IPA" | awk '{print $1}')
-          printf '%s  %s\n' "$SHA256" "$(basename "$IPA")" > build/SHA256.txt
-
-          {
-            echo ""
-            echo "---"
-            echo ""
-            echo "### SHA256"
-            echo ""
-            echo '```text'
-            cat build/SHA256.txt
-            echo '```'
-          } >> build/PR_BODY.md
-
-      - name: Create Release
-        if: steps.check.outputs.exists == 'false'
+      - name: Create Release bound to the validated merge SHA
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.version.outputs.tag }}
-          name: "Nox ${{ steps.version.outputs.tag }}"
+          tag_name: ${{ steps.context.outputs.tag }}
+          target_commitish: ${{ steps.context.outputs.source_sha }}
+          name: Nox ${{ steps.context.outputs.tag }}
           body_path: build/PR_BODY.md
           files: |
-            build/Nox-${{ steps.version.outputs.raw }}-unsigned.ipa
-            build/SHA256.txt
+            build/delivery/*.ipa
+            build/delivery/*.json
+            build/delivery/SHA256.txt
+          fail_on_unmatched_files: true
           draft: false
-          prerelease: ${{ contains(steps.version.outputs.raw, '-') }}
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          prerelease: ${{ contains(steps.context.outputs.version, '-') }}
+
+      - name: Upload logs, xcresult and delivery receipt even on failure
+        if: always() && steps.checkout.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Nox-release-evidence-${{ github.run_id }}-a${{ github.run_attempt }}
+          path: build/quality/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 14

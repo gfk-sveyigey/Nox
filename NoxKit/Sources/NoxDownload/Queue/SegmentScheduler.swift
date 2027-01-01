@@ -17,7 +17,7 @@ extension DownloadManager {
         concurrency: Int
     ) {
         let id = record.id
-        guard isCurrentRun(id, token: token) else { return }
+        guard isCurrentRun(id, token: token), let gate = runGuards[id] else { return }
         let partsDirectory = DownloadStorage.partsDirectory(for: id)
 
         var onDisk: Int64 = 0
@@ -25,9 +25,12 @@ extension DownloadManager {
 
         for segment in segments {
             let partURL = DownloadStorage.partURL(in: partsDirectory, index: segment.index)
-            let existing = segment.length > 0
-                ? min(DownloadStorage.fileSize(at: partURL), segment.length)
-                : 0
+            var actual = DownloadStorage.fileSize(at: partURL)
+            if segment.length > 0, actual > segment.length {
+                do { try gate.access { try DownloadStorage.removeIfPresent(partURL) }; actual = 0 }
+                catch { abort(id: id, token: token, message: error.localizedDescription); return }
+            }
+            let existing = segment.length > 0 && actual <= segment.length ? actual : 0
 
             onDisk += existing
 
@@ -82,7 +85,11 @@ extension DownloadManager {
         }
 
         if (pendingSegments[recordID] ?? []).isEmpty, (inFlightSegments[recordID] ?? 0) == 0 {
-            Task { await finishIfComplete(recordID: recordID, token: token) }
+            callbackRegistry.beginWork()
+            Task {
+                defer { callbackRegistry.endWork() }
+                await finishIfComplete(recordID: recordID, token: token)
+            }
         }
     }
 
@@ -97,43 +104,35 @@ extension DownloadManager {
             ? min(DownloadStorage.fileSize(at: partURL), segment.length)
             : 0
 
-        var request = URLRequest(url: record.sourceURL)
-        request.httpMethod = "GET"
-        request.allowsCellularAccess = allowsCellularDownloads
-        request.setValue("video/*,*/*;q=0.8", forHTTPHeaderField: "Accept")
-
-        for (name, value) in record.metadata?.requestHeaders ?? [:] {
-            request.setValue(value, forHTTPHeaderField: name)
+        guard let gate = runGuards[recordID], let resource = record.resourceIdentity else { return }
+        guard segment.length <= 0 || existing < segment.length else {
+            abort(id: recordID, token: token, message: DownloadRequestError.invalidRange.localizedDescription); return
         }
-
-        if let referer = record.refererURL {
-            request.setValue(referer.absoluteString, forHTTPHeaderField: "Referer")
-        }
-
-        if let cookie = record.cookieHeader, !cookie.isEmpty {
-            request.setValue(cookie, forHTTPHeaderField: "Cookie")
-        }
-
-        // length == 0 表示「整文件单流」（服务器不支持 Range），此时不加 Range 头
-        if segment.length > 0 {
-            let end = segment.start + segment.length - 1
-            request.setValue("bytes=\(segment.start + existing)-\(end)", forHTTPHeaderField: "Range")
-        }
-
-        let task = downloadSession.downloadTask(with: request)
-        task.taskDescription = recordID.uuidString
-
-        contexts[task.taskIdentifier] = SegmentContext(
-            recordID: recordID,
-            runToken: token,
-            segmentIndex: index,
-            partURL: partURL,
-            alreadyWritten: existing,
-            task: task
-        )
-
-        inFlightSegments[recordID, default: 0] += 1
-        task.resume()
+        let snapshot = requestContext(for: record)
+        let requestRange: ClosedRange<Int64>? = segment.length > 0
+            ? (segment.start + existing)...(segment.start + segment.length - 1) : nil
+        do {
+            var request = try snapshot.applying(to: resource.finalURL, generation: credentialGeneration)
+            request.allowsCellularAccess = allowsCellularDownloads
+            if let requestRange {
+                request.setValue("bytes=\(requestRange.lowerBound)-\(requestRange.upperBound)", forHTTPHeaderField: "Range")
+                request.setValue(resource.strongETag, forHTTPHeaderField: "If-Range")
+            }
+            // Background sessions do not guarantee per-hop redirect delegation. Scoped credentials
+            // therefore use the foreground delegate that rebuilds every redirected request.
+            let selectedSession = snapshot.requiresRedirectFiltering ? foregroundSession : downloadSession
+            let task = selectedSession.downloadTask(with: request)
+            let identity = DownloadTaskIdentity(recordID: recordID, runToken: token, segmentIndex: index,
+                                                kind: "http", nonce: UUID())
+            task.taskDescription = identity.description
+            let key = DownloadTaskKey(session: selectedSession, task: task)
+            contexts[key] = SegmentContext(recordID: recordID, runToken: token, segmentIndex: index,
+                partURL: partURL, alreadyWritten: existing, task: task, identity: identity,
+                resource: resource, range: requestRange, requestContext: snapshot)
+            callbackRegistry.register(.init(identity: identity, gate: gate), key: key)
+            inFlightSegments[recordID, default: 0] += 1
+            task.resume()
+        } catch { abort(id: recordID, token: token, message: error.localizedDescription) }
     }
 
     func resetScheduling(for id: UUID) {

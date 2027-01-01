@@ -27,7 +27,7 @@ final class NoxAppDelegate: UIResponder, UIApplicationDelegate {
         // 允许完成提醒在 App 前台时也显示。
         UNUserNotificationCenter.current().delegate = NoxNotificationDelegate.shared
 
-        // iOS 26 的持续处理任务必须在启动完成前注册，否则提交时会失败。
+        // 预备首次持续处理工作的确切 handler；每项新工作使用独立 identifier。
         ContinuedProcessingBridge.registerIfNeeded()
         // 所有 BGTaskScheduler identifier 也必须在启动完成前注册。
         BackgroundRecovery.shared.register()
@@ -44,6 +44,9 @@ final class NoxAppDelegate: UIResponder, UIApplicationDelegate {
             identifier: identifier,
             handler: completionHandler
         )
+        // A background session wake need not create a scene. Store the system
+        // handler before constructing the engine, which can deliver events immediately.
+        AppServices.shared.reconnectBackgroundSession(identifier: identifier)
     }
 
     func application(

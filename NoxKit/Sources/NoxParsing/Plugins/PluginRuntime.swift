@@ -8,9 +8,23 @@ import NoxCore
 /// 单个 `.nxp` 的 JavaScript 运行时。
 ///
 /// 插件代码运行在独立的隐藏 `WKWebView` 中；页面 DOM / Cookie / 网络请求
-/// 全部通过消息桥交回原生执行。这样插件死循环只会影响自己的 WebContent 进程。
+/// 全部通过消息桥交回原生执行。原生截止独立于插件 JS，并在结束时释放旧沙箱。
 @MainActor
 final class PluginRuntime: NSObject {
+    struct Deadlines {
+        var prepare: Duration = .seconds(10)
+        var parse: Duration = .seconds(30)
+    }
+
+    enum Stage: Equatable { case prepare, parse }
+
+    struct DeadlineExceeded: LocalizedError {
+        let stage: Stage
+        var errorDescription: String? {
+            PluginError.executionFailed(URLError(.timedOut).localizedDescription).errorDescription
+        }
+    }
+
     private static let handlerName = "nox"
     private static let maxResponseBytes = 16 * 1024 * 1024
     private static let maxTotalBytes = 32 * 1024 * 1024
@@ -18,62 +32,184 @@ final class PluginRuntime: NSObject {
 
     private let manifest: PluginManifest
     private let source: String
+    private let deadlines: Deadlines
 
-    private var webView: WKWebView?
+    private(set) var webView: WKWebView?
     private var messageHandler: PluginMessageHandler?
     private var loadContinuation: CheckedContinuation<Void, Error>?
-    private var prepareTask: Task<Void, Error>?
-    private var isPrepared = false
-    private var isParsing = false
+    private var parseContinuation: CheckedContinuation<[VideoVariant], Error>?
+    private var evaluations: [UUID: CheckedContinuation<Any?, Error>] = [:]
+    private var pageOperations: [UUID: (task: Task<Void, Never>, cancel: () -> Void)] = [:]
+    private var operationTask: Task<Void, Never>?
+    private var deadlineTask: Task<Void, Never>?
+    private var deadlineID: UUID?
     private var currentPage: WebPageContext?
     private var requestCount = 0
     private var totalDownloadedBytes = 0
+    private var parseSession: UUID?
+    private var bridgeTasks: [UUID: Task<Void, Never>] = [:]
+    private let networkLoader = PluginNetworkLoader()
 
-    init(manifest: PluginManifest, source: String) {
+    private func isCurrent(_ session: UUID) -> Bool {
+        parseSession == session && currentPage?.isValid == true
+    }
+
+    private func finish(_ session: UUID, with result: Result<[VideoVariant], Error>) {
+        guard parseSession == session, let continuation = parseContinuation else { return }
+        // Invalidate first: draining a waiter or receiving an old WebKit callback
+        // must never complete or tear down the next invocation.
+        parseSession = nil
+        parseContinuation = nil
+        currentPage = nil
+        deadlineID = nil
+        deadlineTask?.cancel()
+        deadlineTask = nil
+        operationTask?.cancel()
+        operationTask = nil
+        for task in bridgeTasks.values { task.cancel() }
+        bridgeTasks.removeAll()
+        let load = loadContinuation
+        loadContinuation = nil
+        let pending = Array(evaluations.values)
+        evaluations.removeAll()
+        let pageWaiters = Array(pageOperations.values)
+        pageOperations.removeAll()
+        tearDown()
+        load?.resume(throwing: CancellationError())
+        for waiter in pending { waiter.resume(throwing: CancellationError()) }
+        for waiter in pageWaiters {
+            waiter.task.cancel()
+            waiter.cancel()
+        }
+        continuation.resume(with: result)
+    }
+
+    /// A page capability may itself be waiting on WebKit. Its independent work
+    /// captures the page, not this runtime, and cannot hold up native teardown.
+    private func pageOperation<Value>(_ session: UUID, _ operation: @escaping @MainActor () async throws -> Value) async throws -> Value {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Value, Error>) in
+            guard isCurrent(session), !Task.isCancelled else {
+                continuation.resume(throwing: CancellationError())
+                return
+            }
+            let id = UUID()
+            let task = Task { @MainActor [weak self] in
+                let result: Result<Value, Error>
+                do {
+                    try Task.checkCancellation()
+                    result = .success(try await operation())
+                } catch { result = .failure(error) }
+                guard let self, self.parseSession == session,
+                      self.pageOperations.removeValue(forKey: id) != nil else { return }
+                continuation.resume(with: result)
+            }
+            pageOperations[id] = (task, { continuation.resume(throwing: CancellationError()) })
+        }
+    }
+
+    private func validate(_ page: WebPageContext, session: UUID) async throws {
+        try await pageOperation(session) { try await page.validate() }
+        guard isCurrent(session), !Task.isCancelled else { throw CancellationError() }
+    }
+
+    private func armDeadline(_ stage: Stage, session: UUID) {
+        deadlineTask?.cancel()
+        let id = UUID()
+        deadlineID = id
+        let delay = stage == .prepare ? deadlines.prepare : deadlines.parse
+        // This unstructured timer never joins a WebKit operation. A synchronous
+        // JS loop cannot prevent it from resuming the native caller.
+        deadlineTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: delay) } catch { return }
+            guard let self, self.parseSession == session, self.deadlineID == id else { return }
+            let error = DeadlineExceeded(stage: stage)
+            self.logJavaScriptFailure(stage: stage == .prepare ? "prepare-deadline" : "parse-deadline", error: error)
+            self.finish(session, with: .failure(error))
+        }
+    }
+
+    private func bridgeTask(_ operation: @escaping @MainActor (UUID) async -> Void) {
+        guard let session = parseSession, isCurrent(session), bridgeTasks.count < 4 else { return }
+        let id = UUID()
+        bridgeTasks[id] = Task { @MainActor [weak self] in
+            guard let self, self.isCurrent(session), !Task.isCancelled else { return }
+            await operation(session)
+            self.bridgeTasks.removeValue(forKey: id)
+        }
+    }
+
+    init(manifest: PluginManifest, source: String, deadlines: Deadlines = Deadlines()) {
         self.manifest = manifest
         self.source = source
+        self.deadlines = deadlines
         super.init()
     }
 
     func parse(page: WebPageContext) async throws -> [VideoVariant] {
-        guard !isParsing else {
+        guard parseSession == nil else {
             throw PluginError.executionFailed("同一插件不支持并发解析")
         }
 
-        isParsing = true
-        currentPage = page
-        requestCount = 0
-        totalDownloadedBytes = 0
-        defer {
-            isParsing = false
-            currentPage = nil
-        }
+        let session = UUID()
+        return try await withTaskCancellationHandler(operation: {
+            try Task.checkCancellation()
+            return try await withCheckedThrowingContinuation { continuation in
+                parseSession = session
+                parseContinuation = continuation
+                currentPage = page
+                requestCount = 0
+                totalDownloadedBytes = 0
+                armDeadline(.prepare, session: session)
+                operationTask = Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    do {
+                        let variants = try await self.run(page: page, session: session)
+                        self.finish(session, with: .success(variants))
+                    } catch {
+                        self.finish(session, with: .failure(error))
+                    }
+                }
+            }
+        }, onCancel: {
+            Task { @MainActor [weak self] in
+                self?.finish(session, with: .failure(CancellationError()))
+            }
+        })
+    }
 
-        try await ensurePrepared()
+    private func run(page: WebPageContext, session: UUID) async throws -> [VideoVariant] {
+        try await validate(page, session: session)
+        guard isCurrent(session), !Task.isCancelled else { throw CancellationError() }
+        try await loadAndInstall(session: session)
+        try await validate(page, session: session)
+        guard isCurrent(session), !Task.isCancelled else { throw CancellationError() }
 
-        guard let webView else {
-            throw PluginError.executionFailed("插件运行时不可用")
-        }
-
-        let contextJSON = try Self.contextJSON(for: page)
-        _ = try await webView.callAsyncJavaScript(
+        let contextJSON = try Self.contextJSON(for: page, session: session)
+        _ = try await evaluate(
             "window.__noxContext = JSON.parse(json)",
             arguments: ["json": contextJSON],
-            contentWorld: .page
+            session: session
         )
 
+        try await validate(page, session: session)
+        guard isCurrent(session), !Task.isCancelled else { throw CancellationError() }
+        armDeadline(.parse, session: session)
         let raw: Any?
         do {
-            raw = try await webView.callAsyncJavaScript(
+            raw = try await evaluate(
                 "return await window.__noxParse()",
                 arguments: [:],
-                contentWorld: .page
+                session: session
             )
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
             logJavaScriptFailure(stage: "parse", error: error)
             throw PluginError.executionFailed(Self.describe(error))
         }
 
+        try await validate(page, session: session)
+        guard isCurrent(session), !Task.isCancelled else { throw CancellationError() }
         do {
             return try Self.decode(raw)
         } catch {
@@ -119,32 +255,7 @@ final class PluginRuntime: NSObject {
 
     // MARK: - 装载
 
-    private func ensurePrepared() async throws {
-        if isPrepared { return }
-
-        if let prepareTask {
-            try await prepareTask.value
-            return
-        }
-
-        let task = Task { @MainActor in
-            try await self.loadAndInstall()
-        }
-        prepareTask = task
-
-        do {
-            try await task.value
-            isPrepared = true
-            prepareTask = nil
-        } catch {
-            prepareTask = nil
-            tearDown()
-            logJavaScriptFailure(stage: "prepare", error: error)
-            throw error
-        }
-    }
-
-    private func loadAndInstall() async throws {
+    private func loadAndInstall(session: UUID) async throws {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
@@ -167,27 +278,46 @@ final class PluginRuntime: NSObject {
             loadContinuation = continuation
             webView.loadHTMLString(Self.harnessHTML, baseURL: nil)
         }
+        // Callback-backed waiters remain owned by the native session even while
+        // WebContent is busy. finish() drains them without awaiting WebKit.
+        _ = try await evaluate(source, session: session)
+        let value = try await evaluate("!!window.__noxDefinition", session: session)
+        guard (value as? NSNumber)?.boolValue == true else {
+            throw PluginError.executionFailed("插件没有调用 Nox.register")
+        }
     }
 
-    private func finishLoad() async {
-        guard let continuation = loadContinuation, let webView else { return }
+    private func finishLoad() {
+        guard let continuation = loadContinuation else { return }
         loadContinuation = nil
+        continuation.resume()
+    }
 
-        do {
-            _ = try await webView.evaluateJavaScript(source)
-            let value = try await webView.evaluateJavaScript(
-                "!!window.__noxDefinition"
-            )
-            let registered = (value as? NSNumber)?.boolValue ?? false
-            guard registered else {
-                throw PluginError.executionFailed("插件没有调用 Nox.register")
+    private func evaluate(_ script: String, arguments: [String: Any]? = nil, session: UUID) async throws -> Any? {
+        try await withCheckedThrowingContinuation { continuation in
+            guard isCurrent(session), !Task.isCancelled, let webView else {
+                continuation.resume(throwing: CancellationError())
+                return
             }
-            continuation.resume()
-        } catch {
-            continuation.resume(
-                throwing: PluginError.executionFailed(error.localizedDescription)
-            )
+            let id = UUID()
+            evaluations[id] = continuation
+            if let arguments {
+                webView.callAsyncJavaScript(script, arguments: arguments, in: nil, contentWorld: .page) { [weak self, weak webView] result in
+                    self?.completeEvaluation(id, session: session, webView: webView, result: result.map { $0 as Any? })
+                }
+            } else {
+                webView.evaluateJavaScript(script) { [weak self, weak webView] value, error in
+                    let result: Result<Any?, Error> = error.map { .failure($0) } ?? .success(value)
+                    self?.completeEvaluation(id, session: session, webView: webView, result: result)
+                }
+            }
         }
+    }
+
+    private func completeEvaluation(_ id: UUID, session: UUID, webView: WKWebView?, result: Result<Any?, Error>) {
+        guard parseSession == session, let webView, self.webView === webView,
+              let continuation = evaluations.removeValue(forKey: id) else { return }
+        continuation.resume(with: result)
     }
 
     private func failLoad(_ error: Error) {
@@ -199,28 +329,34 @@ final class PluginRuntime: NSObject {
     }
 
     private func tearDown() {
+        messageHandler?.runtime = nil
         if let webView {
-            webView.stopLoading()
             webView.navigationDelegate = nil
             webView.configuration.userContentController.removeScriptMessageHandler(
                 forName: Self.handlerName
             )
+            webView.stopLoading()
         }
+        // Never wait for a navigation/evaluation in the expired document. The
+        // next run creates a new WebView and a new nonpersistent data store.
         webView = nil
         messageHandler = nil
-        isPrepared = false
     }
 
     // MARK: - JavaScript → Native
 
-    fileprivate func handleMessage(_ body: Any) {
-        guard let message = body as? [String: Any],
+    fileprivate func handleMessage(_ message: WKScriptMessage) {
+        guard message.frameInfo.isMainFrame, message.webView === webView,
+              let active = parseSession, isCurrent(active),
+              let message = message.body as? [String: Any],
+              message["session"] as? String == active.uuidString,
               let method = message["method"] as? String else {
             return
         }
 
         let id = (message["id"] as? NSNumber)?.intValue
         let params = message["params"] as? [String: Any] ?? [:]
+        guard bridgeTasks.count < 4 else { reject(id, "同时进行的插件调用超过限制"); return }
 
         switch method {
         case "log":
@@ -284,15 +420,17 @@ final class PluginRuntime: NSObject {
             return
         }
 
-        Task { @MainActor in
+        bridgeTask { session in
             do {
-                let value = try await page.evaluateAsync(
-                    "return await (\(script))",
-                    arguments: [:]
-                )
-                self.resolve(id, value: value)
+                try await self.validate(page, session: session)
+                let value = try await self.pageOperation(session) {
+                    try await page.evaluateAsync("return await (\(script))", arguments: [:])
+                }
+                try await self.validate(page, session: session)
+                guard self.isCurrent(session), !Task.isCancelled else { return }
+                self.resolve(id, value: value, session: session)
             } catch {
-                self.reject(id, error.localizedDescription)
+                self.reject(id, error.localizedDescription, session: session)
             }
         }
     }
@@ -307,9 +445,13 @@ final class PluginRuntime: NSObject {
             return
         }
 
-        Task { @MainActor in
-            let title = await page.documentTitle()
-            self.resolve(id, value: title.map { $0 as Any } ?? NSNull())
+        bridgeTask { session in
+            do {
+                try await self.validate(page, session: session)
+                let title = try await self.pageOperation(session) { await page.documentTitle() }
+                try await self.validate(page, session: session)
+                self.resolve(id, value: title.map { $0 as Any } ?? NSNull(), session: session)
+            } catch { self.reject(id, error.localizedDescription, session: session) }
         }
     }
 
@@ -324,9 +466,18 @@ final class PluginRuntime: NSObject {
         }
 
         let url = (params["url"] as? String).flatMap(URL.init(string:)) ?? page.pageURL
-        Task { @MainActor in
-            let value = await page.cookieHeader(matching: url) ?? ""
-            self.resolve(id, value: value)
+        guard let url, let sourceURL = page.pageURL, manifest.canHandle(sourceURL),
+              BrowserOrigin.isSame(sourceURL, url) else {
+            reject(id, "Cookie 地址超出当前授权页面范围")
+            return
+        }
+        bridgeTask { session in
+            do {
+                try await self.validate(page, session: session)
+                let value = try await self.pageOperation(session) { await page.cookieHeader(matching: url) ?? "" }
+                try await self.validate(page, session: session)
+                self.resolve(id, value: value, session: session)
+            } catch { self.reject(id, error.localizedDescription, session: session) }
         }
     }
 
@@ -435,8 +586,6 @@ final class PluginRuntime: NSObject {
             return
         }
 
-        requestCount += 1
-
         let method = (params["method"] as? String ?? "GET").uppercased()
         guard ["GET", "POST", "PUT", "PATCH", "DELETE"].contains(method) else {
             reject(id, "不支持的 HTTP 方法：\(method)")
@@ -452,90 +601,83 @@ final class PluginRuntime: NSObject {
         let timeout = min(max((params["timeoutMs"] as? NSNumber)?.intValue ?? 20_000, 1_000), 30_000)
         let responseType = params["responseType"] as? String ?? "text"
 
-        Task { @MainActor in
-            var request = URLRequest(url: url)
-            request.httpMethod = method
-            request.timeoutInterval = TimeInterval(timeout) / 1_000
-
-            if let headers = params["headers"] as? [String: Any] {
-                for (name, value) in headers where !name.isEmpty {
-                    request.setValue(String(describing: value), forHTTPHeaderField: name)
-                }
-            }
-
-            if let body = params["body"] as? String, !body.isEmpty {
-                request.httpBody = Data(body.utf8)
-            }
-
-            if useCookies,
-               let cookie = await page.cookieHeader(matching: url),
-               !cookie.isEmpty {
-                request.setValue(cookie, forHTTPHeaderField: "Cookie")
-            }
-
+        bridgeTask { session in
             do {
-                let (data, response) = try await URLSession.shared.data(for: request)
-
-                guard let http = response as? HTTPURLResponse else {
-                    self.reject(id, "不是有效的 HTTP 响应")
-                    return
-                }
-
-                if let finalURL = http.url, !self.manifest.allowsNetwork(finalURL) {
-                    let returnRedirect = (params["returnRedirectURL"] as? NSNumber)?.boolValue ?? false
-                    if returnRedirect {
-                        self.resolve(id, value: [
-                            "status": http.statusCode,
-                            "url": finalURL.absoluteString,
-                            "headers": [:] as [String: String],
-                            "body": ""
-                        ])
-                        return
+                try await self.validate(page, session: session)
+                var request = URLRequest(url: url)
+                request.httpMethod = method
+                request.timeoutInterval = TimeInterval(timeout) / 1_000
+                if let headers = params["headers"] as? [String: Any] {
+                    guard headers.count <= 64 else { throw PluginError.executionFailed("请求头数量超过限制") }
+                    var headerBytes = 0
+                    for (name, value) in headers {
+                        let lower = name.lowercased()
+                        guard !name.isEmpty, name.utf8.count < 256,
+                              name.range(of: "^[A-Za-z0-9!#$%&'*+.^_|~-]+$", options: .regularExpression) != nil,
+                              !["cookie", "cookie2", "host", "content-length", "connection"].contains(lower),
+                              !lower.hasPrefix("proxy-"), !lower.hasPrefix("sec-") else { continue }
+                        let text = String(describing: value)
+                        guard text.utf8.count <= 8192, !text.contains("\r"), !text.contains("\n") else {
+                            throw PluginError.executionFailed("请求头超过限制或格式无效")
+                        }
+                        headerBytes += name.utf8.count + text.utf8.count
+                        guard headerBytes <= 32 * 1024 else { throw PluginError.executionFailed("请求头总大小超过限制") }
+                        request.setValue(text, forHTTPHeaderField: name)
                     }
-                    self.reject(id, "重定向地址不在插件允许列表内：\(finalURL.absoluteString)")
-                    return
                 }
-
-                guard data.count <= Self.maxResponseBytes else {
-                    self.reject(id, "网络响应超过 16 MiB 限制")
-                    return
+                if let body = params["body"] as? String, !body.isEmpty {
+                    guard body.utf8.count <= 1024 * 1024 else { throw PluginError.executionFailed("请求正文超过 1 MiB 限制") }
+                    request.httpBody = Data(body.utf8)
                 }
-
-                self.totalDownloadedBytes += data.count
-                guard self.totalDownloadedBytes <= Self.maxTotalBytes else {
-                    self.reject(id, "单次解析下载量超过 32 MiB 限制")
-                    return
+                let loader = self.networkLoader
+                let manifest = self.manifest
+                let maxBytes = min(Self.maxResponseBytes, Self.maxTotalBytes - self.totalDownloadedBytes)
+                let outgoing = request
+                let result = try await self.pageOperation(session) { [weak self] in
+                    try await loader.load(outgoing, manifest: manifest, page: page,
+                        useCookies: useCookies, maxBytes: maxBytes,
+                        returnRedirectURL: (params["returnRedirectURL"] as? NSNumber)?.boolValue ?? false,
+                        validate: {
+                            try await page.validate()
+                            guard let self, self.isCurrent(session), !Task.isCancelled else { throw CancellationError() }
+                        }, willRequest: {
+                            guard let self, self.isCurrent(session), !Task.isCancelled else { throw CancellationError() }
+                            guard self.requestCount < Self.maxRequests else {
+                                throw PluginError.executionFailed("网络请求次数超过限制")
+                            }
+                            self.requestCount += 1
+                        }, received: { count in
+                            guard let self, self.isCurrent(session), !Task.isCancelled else { throw CancellationError() }
+                            guard self.totalDownloadedBytes <= Self.maxTotalBytes - count else {
+                                throw PluginError.executionFailed("单次解析下载量超过 32 MiB 限制")
+                            }
+                            self.totalDownloadedBytes += count
+                        })
                 }
-
+                try await self.validate(page, session: session)
+                guard self.isCurrent(session), !Task.isCancelled else { return }
                 var headers: [String: String] = [:]
-                for (name, value) in http.allHeaderFields {
-                    headers[String(describing: name)] = String(describing: value)
+                if result.blockedRedirect == nil {
+                    for (name, value) in result.response.allHeaderFields {
+                        // Cookies are exclusively mediated by the page capability.
+                        if String(describing: name).lowercased() != "set-cookie" {
+                            headers[String(describing: name)] = String(describing: value)
+                        }
+                    }
                 }
-
                 let body: String
-                if responseType == "base64" {
-                    body = data.base64EncodedString()
-                } else {
-                    body = String(data: data, encoding: .utf8)
-                        ?? String(data: data, encoding: .isoLatin1)
-                        ?? ""
-                }
-
-                let payload: [String: Any] = [
-                    "status": http.statusCode,
-                    "url": http.url?.absoluteString ?? url.absoluteString,
-                    "headers": headers,
-                    "body": body
-                ]
-                self.resolve(id, value: payload)
-            } catch {
-                self.reject(id, error.localizedDescription)
-            }
+                if responseType == "base64" { body = result.data.base64EncodedString() }
+                else { body = String(data: result.data, encoding: .utf8) ?? String(data: result.data, encoding: .isoLatin1) ?? "" }
+                self.resolve(id, value: ["status": result.response.statusCode,
+                    "url": (result.blockedRedirect ?? result.response.url ?? url).absoluteString,
+                    "headers": headers, "body": body], session: session)
+            } catch { self.reject(id, error.localizedDescription, session: session) }
         }
     }
 
-    private func resolve(_ id: Int?, value: Any?) {
-        guard let id, let webView else { return }
+    private func resolve(_ id: Int?, value: Any?, session: UUID? = nil) {
+        guard let active = session ?? parseSession, isCurrent(active),
+              let id, let webView else { return }
 
         let validValue: Any = value ?? NSNull()
         let envelope: [String: Any] = ["value": validValue]
@@ -546,29 +688,25 @@ final class PluginRuntime: NSObject {
             return
         }
 
-        Task { @MainActor in
-            _ = try? await webView.callAsyncJavaScript(
-                "window.__noxBridge.resolve(id, JSON.parse(json).value)",
-                arguments: ["id": id, "json": json],
-                contentWorld: .page
-            )
-        }
+        webView.callAsyncJavaScript(
+            "window.__noxBridge.resolve(id, JSON.parse(json).value)",
+            arguments: ["id": id, "json": json],
+            in: nil, contentWorld: .page, completionHandler: nil
+        )
     }
 
-    private func reject(_ id: Int?, _ message: String) {
-        guard let id, let webView else { return }
-        Task { @MainActor in
-            _ = try? await webView.callAsyncJavaScript(
-                "window.__noxBridge.reject(id, message)",
-                arguments: ["id": id, "message": message],
-                contentWorld: .page
-            )
-        }
+    private func reject(_ id: Int?, _ message: String, session: UUID? = nil) {
+        guard let active = session ?? parseSession, isCurrent(active), let id, let webView else { return }
+        webView.callAsyncJavaScript(
+            "window.__noxBridge.reject(id, message)",
+            arguments: ["id": id, "message": message],
+            in: nil, contentWorld: .page, completionHandler: nil
+        )
     }
 
     // MARK: - 结果转换
 
-    private static func contextJSON(for page: WebPageContext) throws -> String {
+    private static func contextJSON(for page: WebPageContext, session: UUID) throws -> String {
         let url = page.pageURL
         let components = url.flatMap {
             URLComponents(url: $0, resolvingAgainstBaseURL: false)
@@ -583,6 +721,7 @@ final class PluginRuntime: NSObject {
         ) as? String ?? ""
 
         let context: [String: Any] = [
+            "session": session.uuidString,
             "url": url?.absoluteString ?? "",
             "host": url?.host ?? "",
             "path": url?.path ?? "",
@@ -636,13 +775,21 @@ final class PluginRuntime: NSObject {
 // MARK: - WKNavigationDelegate
 
 extension PluginRuntime: WKNavigationDelegate {
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        // The sandbox may load its initial local harness only. Plugin navigation
+        // cannot become an alternate network channel around the native loader.
+        let scheme = navigationAction.request.url?.scheme?.lowercased() ?? ""
+        let local = ["about", "applewebdata"].contains(scheme)
+        decisionHandler(self.webView === webView && local && loadContinuation != nil ? .allow : .cancel)
+    }
+
     func webView(
         _ webView: WKWebView,
         didFinish navigation: WKNavigation!
     ) {
-        Task { @MainActor [weak self] in
-            await self?.finishLoad()
-        }
+        guard self.webView === webView else { return }
+        finishLoad()
     }
 
     func webView(
@@ -650,6 +797,7 @@ extension PluginRuntime: WKNavigationDelegate {
         didFail navigation: WKNavigation!,
         withError error: Error
     ) {
+        guard self.webView === webView else { return }
         failLoad(error)
     }
 
@@ -658,6 +806,7 @@ extension PluginRuntime: WKNavigationDelegate {
         didFailProvisionalNavigation navigation: WKNavigation!,
         withError error: Error
     ) {
+        guard self.webView === webView else { return }
         failLoad(error)
     }
 }
@@ -677,7 +826,7 @@ private final class PluginMessageHandler: NSObject, WKScriptMessageHandler {
         _ userContentController: WKUserContentController,
         didReceive message: WKScriptMessage
     ) {
-        runtime?.handleMessage(message.body)
+        runtime?.handleMessage(message)
     }
 }
 
@@ -716,6 +865,7 @@ private extension PluginRuntime {
       try {
         window.webkit.messageHandlers.nox.postMessage({
           id: id,
+          session: window.__noxContext.session,
           method: method,
           params: params || {}
         });
@@ -827,14 +977,9 @@ private extension PluginRuntime {
     if (!definition || typeof definition.parse !== "function") {
       throw new Error("插件没有提供 parse(ctx)");
     }
-    return await Promise.race([
-      Promise.resolve(definition.parse(ctx)),
-      new Promise(function (_, reject) {
-        setTimeout(function () {
-          reject(new Error("插件解析超时"));
-        }, 30000);
-      })
-    ]);
+    // Native session deadlines also cover synchronous JS, before any promise
+    // or JS timer could be created.
+    return await definition.parse(ctx);
   };
 })();
 </script>

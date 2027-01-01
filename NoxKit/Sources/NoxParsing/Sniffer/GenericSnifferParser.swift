@@ -25,12 +25,14 @@ final class GenericSnifferParser: VideoSiteParser {
     func claimsHost(_ url: URL) -> Bool { false }
 
     func parse(page: WebPageContext) async throws -> [VideoVariant] {
+        try await page.validate()
         // 1) 让脚本立刻重扫一遍：DOM 可能在 documentStart 之后才填充
         _ = try? await page.evaluate("window.__MS_SNIFF__ && window.__MS_SNIFF__(true)")
 
         // 2) 给网络钩子与播放器实例一点时间落定
         try? await Task.sleep(nanoseconds: 700_000_000)
 
+        try await page.validate()
         let variants = SnifferBridge.shared.variants()
         guard !variants.isEmpty else { throw ParserError.noVideoVariants }
 

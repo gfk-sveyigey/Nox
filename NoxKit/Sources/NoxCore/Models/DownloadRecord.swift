@@ -54,6 +54,7 @@ public struct DownloadRecord: Identifiable, Codable {
     /// 仅用于在下载列表里如实展示「这个任务开了几条连接」，不参与续传计算。
     public var metadata: DownloadMetadata?
 
+    public var resourceIdentity: DownloadResourceIdentity?
     public var threadCount: Int?
 
     public init(id: UUID = UUID(), title: String, quality: String, format: String, sourceURL: URL,

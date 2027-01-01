@@ -14,9 +14,19 @@ final class AppServices {
     let downloadManager: DownloadManager
     let liveActivity: DownloadLiveActivityManager
 
+    func reconnectBackgroundSession(identifier: String) {
+        Task { @MainActor in
+            await downloadManager.attachBackgroundSession(identifier: identifier)
+        }
+    }
+
     private init() {
         let state = AppState()
         let manager = DownloadManager(store: state)
+        CookieManager.revokeDownloadCredentials = { [weak manager] in
+            guard let manager else { return false }
+            return manager.revokeCredentials()
+        }
         appState = state
         downloadManager = manager
         liveActivity = DownloadLiveActivityManager(

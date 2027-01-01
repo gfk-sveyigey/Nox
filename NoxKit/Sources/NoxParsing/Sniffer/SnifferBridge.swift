@@ -17,6 +17,7 @@ public final class SnifferBridge: NSObject, ObservableObject, WKScriptMessageHan
         /// "\(kind)|\(url)"，同时用于去重与 List 的身份标识
         public let id: String
         public let url: URL
+        public let documentID: UUID
         /// image / video / audio / m3u8 / stream
         public let kind: String
         /// dom / frame / network / player
@@ -63,6 +64,19 @@ public final class SnifferBridge: NSObject, ObservableObject, WKScriptMessageHan
 
     @Published public private(set) var items: [Item] = []
     private var seen = Set<String>()
+    private weak var webView: WKWebView?
+    private var documentID: UUID?
+    private var state: PageBridgeState?
+    private var isCurrent: ((UUID) -> Bool)?
+
+    public func bind(webView: WKWebView, documentID: UUID, state: PageBridgeState?,
+                     isCurrent: @escaping (UUID) -> Bool) {
+        self.webView = webView
+        self.documentID = documentID
+        self.state = state
+        self.isCurrent = isCurrent
+        reset()
+    }
 
     private override init() {
         super.init()
@@ -89,15 +103,31 @@ public final class SnifferBridge: NSObject, ObservableObject, WKScriptMessageHan
         _ controller: WKUserContentController,
         didReceive message: WKScriptMessage
     ) {
-        guard message.name == Self.handlerName else { return }
-        guard let body = message.body as? [String: Any] else { return }
-        guard let raw = body["items"] as? [[String: Any]] else { return }
+        guard message.name == Self.handlerName, message.frameInfo.isMainFrame,
+              let source = message.webView, source === webView,
+              let generation = documentID, isCurrent?(generation) == true,
+              let state, let actualURL = source.url, state.url == actualURL,
+              let frameURL = message.frameInfo.request.url, BrowserOrigin.isSame(frameURL, actualURL),
+              let body = message.body as? [String: Any],
+              PageBridgeState(object: body["state"]) == state,
+              let raw = body["items"] as? [[String: Any]], raw.count <= 4000 else { return }
+        Task { @MainActor [weak self, weak source] in
+            guard let self, let source else { return }
+            let live = try? await source.evaluateJavaScript("window.__noxPageState && window.__noxPageState()")
+            guard source === self.webView, self.documentID == generation,
+                  self.isCurrent?(generation) == true, self.state == state,
+                  source.url == state.url, PageBridgeState(object: live) == state else { return }
+            self.append(raw, documentID: generation)
+        }
+    }
 
+    private func append(_ raw: [[String: Any]], documentID: UUID) {
         var appended: [Item] = []
 
         for entry in raw {
             guard let urlString = entry["url"] as? String,
-                  let url = URL(string: urlString) else { continue }
+                  urlString.utf8.count <= 16384, let url = URL(string: urlString),
+                  BrowserOrigin.value(url) != nil else { continue }
 
             let kind = (entry["kind"] as? String) ?? "video"
             let id = "\(kind)|\(url.absoluteString)"
@@ -107,6 +137,7 @@ public final class SnifferBridge: NSObject, ObservableObject, WKScriptMessageHan
                 Item(
                     id: id,
                     url: url,
+                    documentID: documentID,
                     kind: kind,
                     source: (entry["source"] as? String) ?? "dom",
                     title: (entry["title"] as? String) ?? "",
@@ -132,7 +163,7 @@ public final class SnifferBridge: NSObject, ObservableObject, WKScriptMessageHan
         items
             .filter { kinds.contains($0.kind) }
             .sorted { Self.rank($0.kind) < Self.rank($1.kind) }
-            .map { VideoVariant(quality: $0.qualityLabel, format: $0.format, url: $0.url) }
+            .map { VideoVariant(quality: $0.qualityLabel, format: $0.format, url: $0.url, sourceDocumentID: $0.documentID) }
     }
 
     /// m3u8 优先：它由 HLSDownloader 合并，画质通常更高

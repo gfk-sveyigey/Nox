@@ -19,7 +19,7 @@ public final class DownloadManager: NSObject, ObservableObject, URLSessionDownlo
     @Published public internal(set) var storageBlocked = false
 
     /// 系统下载模式下，HLS 分片请求的等待上下文。
-    var hlsSegmentContexts: [Int: HLSSegmentContext] = [:]
+    var hlsSegmentContexts: [DownloadTaskKey: HLSSegmentContext] = [:]
 
     /// 每个分片的目标大小。
     ///
@@ -29,12 +29,25 @@ public final class DownloadManager: NSObject, ObservableObject, URLSessionDownlo
     static let segmentLength: Int64 = 4 * 1024 * 1024
 
     let store: DownloadStateStore
+    let systemServicesEnabled: Bool
+    nonisolated let fileLocations: DownloadFileLocations
+    // Internal seams keep controlled handoff regressions on the real manager/delegate/publication path.
+    var makeHLSDownloader: ((Int, Bool, HLSDownloader.SegmentLoader?) -> HLSDownloader)?
+    var downloadWorkDidPoll: ((Int) -> Void)?
     /// 每个任务当前这一次下载尝试的令牌。
     ///
     /// 暂停 / 删除 / 重试会让旧令牌失效；旧 run 的探测、网络回调或合并流程
     /// 即使晚到，也只能看到「令牌不匹配」然后退出，不会再改状态、抢槽位，
     /// 或把新 run 的结果覆盖掉。
     var runTokens: [UUID: UUID] = [:]
+    var runGuards: [UUID: DownloadRunGuard] = [:]
+    nonisolated let callbackRegistry = DownloadCallbackRegistry()
+    var attachmentTask: Task<Void, Never>?
+    var isSessionAttached = false
+    var credentialsPersistenceFailed = false
+    var backgroundEventsFinished = false
+    var eventWaiters: [CheckedContinuation<Void, Never>] = []
+    var executionObservation: AnyCancellable?
     /// 正在拼接分片的任务（按 run 令牌记录）。同一任务重试后可以重新合并，
     /// 不会被上一次尚未退出的合并流程永久卡住。
     var assemblingTokens = Set<UUID>()
@@ -106,7 +119,7 @@ public final class DownloadManager: NSObject, ObservableObject, URLSessionDownlo
     /// 否则 App 重启后队列还没补位时清缓存会把它们的分片删掉。
     var protectedDownloadIDs: Set<UUID> {
         var ids = activeIDs
-        for record in store.downloads where record.status == .queued || record.status == .downloading {
+        for record in store.downloads where record.status == .queued || record.status == .downloading || DownloadCommitStore.live.hasPending(record.id) {
             ids.insert(record.id)
         }
         return ids
@@ -124,8 +137,8 @@ public final class DownloadManager: NSObject, ObservableObject, URLSessionDownlo
     /// HLS 最近一次上报的进度；速度统一由 1 秒定时器计算，避免分片成批完成时抖动
     var hlsProgress: [UUID: HLSDownloader.Progress] = [:]
 
-    /// key = task.taskIdentifier
-    var contexts: [Int: SegmentContext] = [:]
+    /// Composite session + task identity; descriptions additionally bind record/segment/run/nonce.
+    var contexts: [DownloadTaskKey: SegmentContext] = [:]
     /// 每个任务当前规划的分片
     var plannedSegments: [UUID: [DownloadSegment]] = [:]
     /// 本次会话内确认完成的分片下标
@@ -139,6 +152,10 @@ public final class DownloadManager: NSObject, ObservableObject, URLSessionDownlo
         let partURL: URL
         let alreadyWritten: Int64
         let task: URLSessionDownloadTask
+        let identity: DownloadTaskIdentity
+        let resource: DownloadResourceIdentity
+        let range: ClosedRange<Int64>?
+        let requestContext: DownloadRequestContext
     }
 
     /// HLS 分片走后台 URLSession 时的等待上下文。
@@ -148,13 +165,18 @@ public final class DownloadManager: NSObject, ObservableObject, URLSessionDownlo
     struct HLSSegmentContext {
         let recordID: UUID
         let task: URLSessionDownloadTask
-        let continuation: CheckedContinuation<Data, Error>
+        let continuation: CheckedContinuation<HLSLoadedSegment, Error>
+        let identity: DownloadTaskIdentity
+        let requestContext: DownloadRequestContext
     }
 
     lazy var session: URLSession = {
         let configuration = URLSessionConfiguration.background(
             withIdentifier: "com.aholic.nox.downloads"
         )
+        configuration.httpCookieStorage = nil
+        configuration.urlCredentialStorage = nil
+        configuration.httpShouldSetCookies = false
         configuration.isDiscretionary = false
         configuration.sessionSendsLaunchEvents = true
         // 会话级兜底；设置切换后由每个请求上的同名字段接管。
@@ -170,11 +192,13 @@ public final class DownloadManager: NSObject, ObservableObject, URLSessionDownlo
 
     /// 「仅前台下载」使用的普通会话。
     ///
-    /// 它不申请后台会话：进入后台时任务会被主动暂停，回到前台后从已有分片
-    /// 继续。其它方式都必须使用后台会话，否则锁屏后 App 一旦被挂起，传输和
-    /// 进度都会停。
+    /// 前台模式进入后台时暂停；额外保活模式等待平台确认 running。
+    /// 需要逐跳过滤认证的请求也使用此会话；系统下载模式下回前台后继续。
     lazy var foregroundSession: URLSession = {
-        let configuration = URLSessionConfiguration.default
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieStorage = nil
+        configuration.urlCredentialStorage = nil
+        configuration.httpShouldSetCookies = false
         configuration.allowsCellularAccess = allowsCellularDownloads
         configuration.httpMaximumConnectionsPerHost = NoxDefaults.segmentCountRange.upperBound
         return URLSession(
@@ -193,10 +217,18 @@ public final class DownloadManager: NSObject, ObservableObject, URLSessionDownlo
         store.keepAliveMode.usesBackgroundDownloadSession ? session : foregroundSession
     }
 
-    public init(store: DownloadStateStore) {
+    public convenience init(store: DownloadStateStore, startsAutomatically: Bool = true) {
+        self.init(store: store, startsAutomatically: startsAutomatically, fileLocations: .live)
+    }
+
+    init(store: DownloadStateStore, startsAutomatically: Bool, fileLocations: DownloadFileLocations) {
         self.store = store
+        self.fileLocations = fileLocations
+        systemServicesEnabled = startsAutomatically
         keepAlive = KeepAliveCoordinator()
         super.init()
+        // Deterministic tests can exercise state/run/revocation without sessions or real sandbox paths.
+        guard startsAutomatically else { return }
         try? FileManager.default.createDirectory(
             at: DownloadStorage.documentsDirectory,
             withIntermediateDirectories: true
@@ -212,11 +244,26 @@ public final class DownloadManager: NSObject, ObservableObject, URLSessionDownlo
         _ = session
 
         // 启动时扫一遍：上次运行留下的「已完成」记录，文件可能已被系统清理或用户删除。
+        recoverPendingCommits()
         refreshMissingFiles()
 
         keepAlive.onLog = { message in LogStore.shared.info(message) }
         keepAlive.onInterruption = { [weak self] in
             self?.pauseForKeepAliveInterruption()
+        }
+        executionObservation = keepAlive.executionStatePublisher.sink { [weak self] state in
+            Task { @MainActor in
+                guard let self, state == self.keepAlive.executionState else { return }
+                switch state.phase {
+                case .running: self.reconcileTaskQueue(reason: "keep-alive running")
+                case .idle, .interrupted:
+                    if DownloadExecutionPolicy.isInterruption(configured: self.store.keepAliveMode,
+                        execution: self.keepAlive.executionState, isBackground: UIApplication.shared.applicationState == .background) {
+                        self.pauseForKeepAliveInterruption()
+                    }
+                case .starting, .submitted: break
+                }
+            }
         }
         keepAlive.verboseLogging = store.verboseLogging
         keepAlive.auxiliaryPictureInPictureEnabled = store.auxiliaryPictureInPictureEnabled
@@ -273,7 +320,7 @@ public final class DownloadManager: NSObject, ObservableObject, URLSessionDownlo
 
         // 上次进程被杀时可能留下了 .queued 任务。启动后按持久化状态恢复队列，
         // 否则它们会永远停在“排队中”。
-        reconcileTaskQueue(reason: "launch")
+        Task { [weak self] in await self?.attachBackgroundSession() }
     }
 
     deinit {
@@ -297,6 +344,11 @@ public final class DownloadManager: NSObject, ObservableObject, URLSessionDownlo
         if !missing.isEmpty {
             LogStore.shared.warning("missing files: \(missing.count)")
         }
+    }
+
+    public var keepAliveExecutionState: KeepAliveExecutionState { keepAlive.executionState }
+    public var keepAliveExecutionStatePublisher: AnyPublisher<KeepAliveExecutionState, Never> {
+        keepAlive.executionStatePublisher
     }
 
     /// 当前真正运行的保活方式。Live Activity 在持续处理模式下需要让位给
@@ -453,30 +505,39 @@ public final class DownloadManager: NSObject, ObservableObject, URLSessionDownlo
         keepAlive.prepareForLaunch()
     }
 
+    @discardableResult
     public func enqueue(
         title: String,
         variant: VideoVariant,
         referer: URL?,
         cookieHeader: String? = nil,
         filename: String? = nil,
-        metadata: DownloadMetadata? = nil
-    ) {
+        metadata: DownloadMetadata? = nil,
+        requestContext: DownloadRequestContext? = nil
+    ) -> Bool {
+        var metadata = metadata ?? variant.metadata ?? DownloadMetadata()
+        let context = requestContext ?? metadata.requestContext ?? .legacy(sourcePageURL: metadata.originalPageURL ?? referer,
+            headers: metadata.requestHeaders ?? [:], generation: credentialGeneration)
+        guard !credentialsPersistenceFailed, context.credentialGeneration == credentialGeneration else { return false }
+        metadata.requestContext = context
+        metadata.requestHeaders = nil
         let record = DownloadRecord(
             title: title,
             quality: variant.quality,
             format: variant.format,
             sourceURL: variant.url,
             refererURL: referer,
-            cookieHeader: cookieHeader,
+            cookieHeader: nil,
             desiredFilename: filename,
             metadata: metadata
         )
 
         store.addDownload(record)
 
-        LogStore.shared.info("enqueue \(record.displayFilename) [\(record.quality)/\(record.format)] <- \(referer?.absoluteString ?? record.sourceURL.absoluteString)")
+        if systemServicesEnabled { LogStore.shared.info("enqueue \(record.id.uuidString)") }
 
         start(record)
+        return true
     }
 
     /// 供「选择文件名」弹窗预填：按 `title-quality.ext` 生成，并避开 Documents 里的同名文件。
@@ -509,7 +570,7 @@ public final class DownloadManager: NSObject, ObservableObject, URLSessionDownlo
 
         store.updateDownload(updated)
 
-        LogStore.shared.info("retry \(updated.displayFilename)")
+        if systemServicesEnabled { LogStore.shared.info("retry \(updated.displayFilename)") }
 
         // 重新开始：丢弃旧采样，速度从头累积。
         speedMeters[updated.id] = nil
@@ -518,7 +579,7 @@ public final class DownloadManager: NSObject, ObservableObject, URLSessionDownlo
 
         // 取消任务会顺手停掉保活；「继续」时补一次重建检查 ——
         // 刚停就重启很容易被系统拒绝，必须主动再试一次，而不是等状态变化。
-        keepAlive.retryKeepAlive()
+        if systemServicesEnabled { keepAlive.retryKeepAlive() }
     }
 
     /// 批量重试（多选时用）
@@ -536,7 +597,10 @@ public final class DownloadManager: NSObject, ObservableObject, URLSessionDownlo
         }
 
         performPause(live)
-        discardPartialArtifacts(for: live.id)
+        do { try DownloadCommitStore.live.withdrawPending(live.id) }
+        catch { LogStore.shared.error("Could not withdraw pending download commit"); return }
+        do { try discardPartialArtifacts(for: live.id) }
+        catch { LogStore.shared.error("Could not discard partial download artifacts"); return }
         if var cancelled = store.downloads.first(where: { $0.id == live.id }) {
             cancelled.status = .notStarted
             cancelled.errorMessage = nil
@@ -547,6 +611,7 @@ public final class DownloadManager: NSObject, ObservableObject, URLSessionDownlo
             cancelled.progress = 0
             cancelled.totalBytes = nil
             cancelled.segmentCount = nil
+            cancelled.resourceIdentity = nil
             store.updateDownload(cancelled)
         }
         reconcileTaskQueue(reason: "cancel")
@@ -616,10 +681,9 @@ public final class DownloadManager: NSObject, ObservableObject, URLSessionDownlo
         }
 
         for record in removable {
-            deleteLocalArtifacts(for: record)
+            if deleteLocalArtifacts(for: record) { store.removeDownload(record) }
         }
 
-        store.clearFinishedDownloads()
         refreshMissingFiles()
         reconcileTaskQueue(reason: "clear")
     }
@@ -657,33 +721,43 @@ public final class DownloadManager: NSObject, ObservableObject, URLSessionDownlo
     /// 删除文件和记录，但不主动补位；由调用方在整批删除完成后统一调度，
     /// 避免删到一半时把还在选中列表里的排队任务提前拉起来。
     private func performDelete(_ record: DownloadRecord) {
-        deleteLocalArtifacts(for: record)
-        store.removeDownload(record)
+        if deleteLocalArtifacts(for: record) { store.removeDownload(record) }
     }
 
-    func deleteLocalArtifacts(for record: DownloadRecord) {
+    @discardableResult
+    func deleteLocalArtifacts(for record: DownloadRecord) -> Bool {
+        let record = store.downloads.first(where: { $0.id == record.id }) ?? record
         // 先停掉可能还在跑的调度任务与网络请求，再删文件，
         // 否则删完文件后请求回调仍会往分片目录写。
         invalidateRun(for: record.id)
-
-        if let url = shareableFileURL(for: record) {
-            try? FileManager.default.removeItem(at: url)
-        } else if let url = record.fileURL, url.isFileURL {
-            try? FileManager.default.removeItem(at: url)
-        }
-
-        try? FileManager.default.removeItem(at: DownloadStorage.partsDirectory(for: record.id))
-        try? FileManager.default.removeItem(at: DownloadStorage.stagingDirectory(for: record.id))
-
         resetScheduling(for: record.id)
         clearTransferStats(for: record.id)
         removeFromQueue(record.id)
         releaseSlotWithoutPump(record.id)
+        if !record.status.isTerminal {
+            var stopped = record
+            stopped.status = .paused
+            store.updateDownload(stopped)
+        }
+        do { try DownloadCommitStore.live.delete(record.id) }
+        catch { LogStore.shared.error("Could not persist download deletion tombstone"); return false }
+
+        if let url = shareableFileURL(for: record), !store.downloads.contains(where: {
+            $0.id != record.id && shareableFileURL(for: $0) == url
+        }) {
+            do { try FileManager.default.removeItem(at: url) }
+            catch { LogStore.shared.error("Could not remove download output"); return false }
+        }
+
+        do { try discardPartialArtifacts(for: record.id) }
+        catch { LogStore.shared.error("Could not remove partial download artifacts"); return false }
+
+        return true
     }
 
     /// 取消会保留任务记录，但丢弃断点续传数据；暂停则只调用 `performPause` 并保留这些文件。
-    private func discardPartialArtifacts(for id: UUID) {
-        try? FileManager.default.removeItem(at: DownloadStorage.partsDirectory(for: id))
-        try? FileManager.default.removeItem(at: DownloadStorage.stagingDirectory(for: id))
+    private func discardPartialArtifacts(for id: UUID) throws {
+        try DownloadStorage.removeIfPresent(DownloadStorage.partsDirectory(for: id))
+        try DownloadStorage.removeIfPresent(DownloadStorage.stagingDirectory(for: id))
     }
 }

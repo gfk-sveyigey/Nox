@@ -15,7 +15,7 @@ extension DownloadManager {
         enqueueForSlot(record.id)
         reconcileTaskQueue(reason: "start")
 
-        if pendingQueue.contains(record.id) {
+        if systemServicesEnabled, pendingQueue.contains(record.id) {
             LogStore.shared.info(
                 "queue wait \(record.displayFilename) · active \(activeIDs.count)/\(maxConcurrentTasks) · waiting \(pendingQueue.count)"
             )
@@ -44,6 +44,8 @@ extension DownloadManager {
     /// 只改调度状态，不碰下载记录本身；调用方负责随后写入新的用户状态
     /// （暂停 / 删除 / 重试）。
     func invalidateRun(for id: UUID) {
+        runGuards.removeValue(forKey: id)?.invalidate()
+        callbackRegistry.invalidate(id)
         runTokens.removeValue(forKey: id)
         slotTasks[id]?.cancel()
         slotTasks.removeValue(forKey: id)
@@ -95,7 +97,7 @@ extension DownloadManager {
 
     /// 保活失效后不能让普通 URLSession 在后台继续尝试；回到前台并重建保活后再续传。
     func pauseForKeepAliveInterruption() {
-        guard store.keepAliveMode.startsKeepAlive else { return }
+        guard store.keepAliveMode.startsKeepAlive, !keepAlive.executionState.isPending else { return }
         restartActiveDownloadsForSessionChange(reason: "keep-alive interruption")
     }
 
@@ -109,7 +111,7 @@ extension DownloadManager {
     /// 这样无论任务是正常完成、暂停、删除，还是 App 重启后恢复，都不会留下
     /// 「已经结束却还占着并发名额」的幽灵 ID；排队任务也会在每次状态变化后自动补位。
     func reconcileTaskQueue(reason: String? = nil) {
-        guard !isReconcilingQueue else { return }
+        guard isSessionAttached, !isReconcilingQueue else { return }
         isReconcilingQueue = true
         defer { isReconcilingQueue = false }
 
@@ -200,9 +202,8 @@ extension DownloadManager {
 
         // PiP / 静音音频 / 持续处理使用普通会话；保活失效时暂停补位，
         // 直到回到前台并确认策略重新运行。
-        if store.keepAliveMode.startsKeepAlive,
-           UIApplication.shared.applicationState == .background,
-           keepAlive.currentMode == .off {
+        if DownloadExecutionPolicy.shouldWait(configured: store.keepAliveMode, execution: keepAlive.executionState,
+                                              isBackground: UIApplication.shared.applicationState == .background) {
             return
         }
 
@@ -232,13 +233,19 @@ extension DownloadManager {
 
         // 5. 按 FIFO 补满空闲槽位；上限调低时超额任务已重排至等待队列。
         while activeIDs.count < maxConcurrentTasks, !pendingQueue.isEmpty {
-            let id = pendingQueue.removeFirst()
+            guard let next = pendingQueue.firstIndex(where: { id in
+                guard let record = records[id] else { return true }
+                return UIApplication.shared.applicationState != .background || store.keepAliveMode != .off ||
+                    !requestContext(for: record).requiresRedirectFiltering
+            }) else { break }
+            let id = pendingQueue.remove(at: next)
 
             guard let record = records[id], record.status == .queued else { continue }
             guard !activeIDs.contains(id), runTokens[id] == nil else { continue }
 
             let token = UUID()
             runTokens[id] = token
+            runGuards[id] = DownloadRunGuard(recordID: id, token: token)
             activeIDs.insert(id)
 
             LogStore.shared.info(
@@ -295,6 +302,8 @@ extension DownloadManager {
         let tokenMatches = token.map { isCurrentRun(id, token: $0) } ?? true
         if tokenMatches {
             runTokens.removeValue(forKey: id)
+            runGuards.removeValue(forKey: id)?.invalidate()
+            callbackRegistry.invalidate(id)
         }
         slotTasks.removeValue(forKey: id)
 
@@ -309,6 +318,8 @@ extension DownloadManager {
         let tokenMatches = token.map { isCurrentRun(id, token: $0) } ?? true
         if tokenMatches {
             runTokens.removeValue(forKey: id)
+            runGuards.removeValue(forKey: id)?.invalidate()
+            callbackRegistry.invalidate(id)
         }
         slotTasks.removeValue(forKey: id)
     }
@@ -318,6 +329,21 @@ extension DownloadManager {
     func begin(_ record: DownloadRecord, token: UUID) async {
         // 排队期间被暂停 / 删除 / 重试：令牌已经失效，直接退出。
         guard isCurrentRun(record.id, token: token) else { return }
+        // Every future commit journal must have a durable owning record before any transport starts.
+        guard store.persistDownloadsReliably() else {
+            if var stopped = store.downloads.first(where: { $0.id == record.id }) {
+                stopped.status = .failed
+                stopped.errorMessage = String(format: L("下载失败：%@"), CocoaError(.fileWriteUnknown).localizedDescription)
+                store.updateDownload(stopped, persist: false)
+            }
+            releaseSlot(record.id, token: token)
+            return
+        }
+        // Recovery owns retained staging until its output/record binding is resolved.
+        // A same-process retry must not clear the only durable journal source.
+        if DownloadCommitStore.live.hasPending(record.id) || DownloadCommitStore.live.isDeleted(record.id) {
+            recoverPendingCommits()
+        }
         guard let live = store.downloads.first(where: { $0.id == record.id }),
               live.status == .queued else {
             releaseSlot(record.id, token: token)
@@ -348,14 +374,11 @@ extension DownloadManager {
 
         startProgressTimerIfNeeded()
 
-        let probe = await Self.probe(
-            url: live.sourceURL,
-            referer: live.refererURL,
-            cookieHeader: live.cookieHeader,
+        guard let gate = runGuards[id] else { return }
+        let context = requestContext(for: live)
+        let probe = await Self.probe(url: live.sourceURL, context: context, runGuard: gate,
             allowsCellularAccess: allowsCellularDownloads,
-            requestHeaders: live.metadata?.requestHeaders ?? [:],
-            allowsHTMLResponse: live.metadata?.allowsHTMLResponse ?? false
-        )
+            allowsHTMLResponse: live.metadata?.isWebpageDownload == true || live.metadata?.allowsHTMLResponse == true)
 
         guard isCurrentRun(id, token: token) else { return }
 
@@ -366,18 +389,29 @@ extension DownloadManager {
             return
         }
 
+        guard let resource = probe.identity else {
+            abort(id: id, token: token, message: DownloadRequestError.invalidResponse.localizedDescription)
+            return
+        }
+        updated.resourceIdentity = resource
         let partsDirectory = DownloadStorage.partsDirectory(for: id)
 
         // 服务器不支持 Range（返回 200）→ 只能整文件重下，无法续传
         guard probe.supportsRanges, let totalBytes = probe.totalBytes, totalBytes > 0 else {
-            try? FileManager.default.removeItem(at: partsDirectory)
-            try? FileManager.default.createDirectory(at: partsDirectory, withIntermediateDirectories: true)
+            do {
+                try gate.access {
+                    try DownloadStorage.removeIfPresent(partsDirectory)
+                    try DownloadStorage.removeIfPresent(DownloadStorage.stagingDirectory(for: id))
+                    try FileManager.default.createDirectory(at: partsDirectory, withIntermediateDirectories: true)
+                }
+            } catch { abort(id: id, token: token, message: error.localizedDescription); return }
+            updated.progress = 0; updated.receivedBytes = 0
 
             schedule(
                 record: updated,
                 token: token,
                 segments: [DownloadSegment(index: 0, start: 0, length: 0)],
-                totalBytes: 0,
+                totalBytes: probe.totalBytes ?? 0,
                 concurrency: 1
             )
             return
@@ -387,15 +421,19 @@ extension DownloadManager {
 
         // 续传判据：远端大小一致、分片布局一致、分片目录还在。
         // 任何一条不满足就整批作废，避免把不对齐的分片拼成损坏文件。
-        let resumable = live.totalBytes == totalBytes
+        let resumable = resource.permitsResume && live.resourceIdentity == resource && live.totalBytes == totalBytes
             && live.segmentCount == segments.count
             && FileManager.default.fileExists(atPath: partsDirectory.path)
 
-        if !resumable {
-            try? FileManager.default.removeItem(at: partsDirectory)
-        }
-
-        try? FileManager.default.createDirectory(at: partsDirectory, withIntermediateDirectories: true)
+        do {
+            try gate.access {
+                if !resumable {
+                    try DownloadStorage.removeIfPresent(partsDirectory)
+                    try DownloadStorage.removeIfPresent(DownloadStorage.stagingDirectory(for: id))
+                }
+                try FileManager.default.createDirectory(at: partsDirectory, withIntermediateDirectories: true)
+            }
+        } catch { abort(id: id, token: token, message: error.localizedDescription); return }
 
         let concurrency = store.experimentalMultiThreadDownload
             ? max(1, min(store.multiThreadSegmentCount, NoxDefaults.segmentCountRange.upperBound))
@@ -416,7 +454,8 @@ extension DownloadManager {
             return [DownloadSegment(index: 0, start: 0, length: 0)]
         }
 
-        let count = Int((totalBytes + segmentLength - 1) / segmentLength)
+        guard totalBytes <= DownloadResourceIdentity.maximumSupportedBytes else { return [] }
+        let count = Int(1 + (totalBytes - 1) / segmentLength)
 
         var segments: [DownloadSegment] = []
         segments.reserveCapacity(count)

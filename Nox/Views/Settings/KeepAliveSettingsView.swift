@@ -9,9 +9,11 @@ struct KeepAliveSettingsView: View {
     @EnvironmentObject var appState: AppState
     @ObservedObject var localization = LocalizationManager.shared
     @ObservedObject var manager: DownloadManager
+    @State private var executionState: KeepAliveExecutionState
 
     init(manager: DownloadManager) {
         _manager = ObservedObject(wrappedValue: manager)
+        _executionState = State(initialValue: manager.keepAliveExecutionState)
     }
 
     var body: some View {
@@ -38,33 +40,13 @@ struct KeepAliveSettingsView: View {
                     .disabled(!appState.customLiveActivityEnabled)
                 }
 
-                // 只有画中画才有悬浮窗，其它保活方式下这个滑块没有意义。
                 if appState.keepAliveMode == .pictureInPicture {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text(L("画中画窗口大小"))
-                            Spacer()
-                            Text(pipWindowSizeTitle)
-                                .foregroundStyle(.secondary)
-                                .monospacedDigit()
-                        }
-
-                        Slider(
-                            value: Binding(
-                                get: { appState.pipWindowHeight },
-                                set: { manager.setPiPWindowHeight($0) }
-                            ),
-                            in: AppState.pipWindowHeightRange,
-                            step: 1
-                        )
-                    }
+                    Text(L("画中画窗口与系统控件由 iOS 管理，内容为可见的下载进度。"))
+                        .foregroundStyle(.secondary)
                 }
             } footer: {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(appState.keepAliveMode.detail)
-                    if appState.keepAliveMode == .pictureInPicture {
-                        Text(L("拖动到最左即最小：窗口高 0.1pt，视觉隐藏、不影响操作；越往右窗口越大。"))
-                    }
+                    Text(modeDetail)
                 }
             }
 
@@ -77,7 +59,7 @@ struct KeepAliveSettingsView: View {
                         Text(L("辅助画中画"))
                     }
                 } footer: {
-                    Text(L("每次冷启动后，仅首次符合条件的任务开始时启动一次 160 × 1 的辅助画中画，用于帮助实时活动显示在灵动岛上。跟随任务时确认辅助画中画启动后再启动保活画中画；常驻时启动成功后立即关闭。"))
+                    Text(L("每次冷启动首次符合条件时尝试公开 WebKit 辅助画中画，再继续主画中画。失败会继续主流程；系统是否展示画中画或实时活动由 iOS 决定。"))
                 }
             }
 
@@ -97,7 +79,7 @@ struct KeepAliveSettingsView: View {
                         }
                     )
                 } footer: {
-                    Text(L("跟随任务：有下载任务时才保活。常驻：进入前台即拉起并一直保持，直到切换到「系统下载」或「仅前台下载」。"))
+                    Text(L("跟随任务：有任务时尝试启动。常驻：进入前台后即尝试启动；系统仍可能拒绝或中断，不能保证持续运行。"))
                 }
             }
 
@@ -115,34 +97,63 @@ struct KeepAliveSettingsView: View {
                 }
             }
 
-            // 只有画中画需要共存保护；选了其它保活方式时这一组整段隐藏。
+            // 画中画只提供公开尝试、音频或停止三种选择。
             if appState.keepAliveMode == .pictureInPicture {
                 Section {
                     SettingsPickerRow(
-                        title: L("共存保护不可用时"),
+                        title: L("无法保证与其他画中画共存时"),
                         selection: Binding(
                             get: { appState.pipCoexistenceFallback },
                             set: { manager.setPiPCoexistenceFallback($0) }
                         ),
                         options: PiPCoexistenceFallback.allCases.map {
-                            SettingsPickerOption(value: $0, title: $0.title)
+                            SettingsPickerOption(value: $0, title: coexistenceTitle($0))
                         }
                     )
                 } footer: {
-                    Text(L("画中画可能与其他 App 的画中画互相打断。这里选择共存保护不可用时如何处理。"))
+                    Text(L("公开接口无法保护或检测其他 App 的画中画。选择继续尝试时，系统可能切换已有画中画；也可改用静音音频或停止额外后台方式。"))
                 }
             }
 
-
+            Section {
+                LabeledContent(L("实际后台状态"), value: executionTitle)
+            } footer: {
+                Text(L("偏好、请求受理与实际开始是不同状态。开始或显示回调只证明当时状态，下载字节与系统行为仍需独立观察。"))
+            }
         }
+        .onReceive(manager.keepAliveExecutionStatePublisher) { executionState = $0 }
         .navigationTitle(L("后台下载"))
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    /// 滑块当前值说明：最左为「最小」（隐藏），其余显示高度点数。
-    var pipWindowSizeTitle: String {
-        appState.pipWindowHeight < 1 ? L("最小") : "\(Int(appState.pipWindowHeight.rounded())) pt"
+    private var executionTitle: String {
+        switch executionState.phase {
+        case .idle: return appState.keepAliveMode.startsKeepAlive ? L("尚未启动") : L("无额外后台策略")
+        case .starting: return L("正在请求启动")
+        case .submitted: return L("请求已受理，等待系统开始")
+        case .running: return L("已观察到开始")
+        case .interrupted: return L("已中断或启动失败")
+        }
     }
+
+    private var modeDetail: String {
+        switch appState.keepAliveMode {
+        case .pictureInPicture: return L("通过公开 AVKit 接口展示下载进度。需要前台窗口与系统支持，可能被拒绝或中断；不隐藏系统控件，也不保证与其他 App 的画中画共存。")
+        case .continuedProcessing: return L("在前台提交持续处理请求后等待系统开始，受理不等于运行；系统可以延迟、取消或结束任务。")
+        case .silentAudio: return L("循环播放极低电平音频，可能占用音频会话并影响其他 App 的声音；系统仍可能中断。")
+        case .off: return L("使用系统后台下载会话传输；分片编排、恢复和合并仍受系统执行机会影响。")
+        case .foregroundOnly: return L("进入后台暂停，返回前台继续；系统回收后的恢复与正常前后台切换分别处理。")
+        }
+    }
+
+    private func coexistenceTitle(_ value: PiPCoexistenceFallback) -> String {
+        switch value {
+        case .keepAlive: return L("尝试公开画中画")
+        case .silentAudio: return L("改用静音音频")
+        case .stop: return L("停止额外后台方式")
+        }
+    }
+
 }
 
 /// 「解析规则」开关的二级页（各视频站点 + Sniffer）。

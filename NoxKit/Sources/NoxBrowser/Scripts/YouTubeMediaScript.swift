@@ -22,6 +22,16 @@ extension VideoParser {
 
   var list = window.__noxYTMedia = window.__noxYTMedia || [];
   var seen = Object.create(null);
+  var routeStartedAt = 0;
+  function routeKey() {
+    var s = window.__noxPageState && window.__noxPageState();
+    return s ? s.document + ':' + s.route : '';
+  }
+  window.addEventListener('noxdocumentchange', function () {
+    list.length = 0;
+    seen = Object.create(null);
+    routeStartedAt = performance.now();
+  });
 
   function remember(raw) {
     if (!raw) { return; }
@@ -57,10 +67,11 @@ extension VideoParser {
     if (typeof originalFetch === 'function' && !hooked(originalFetch)) {
       var wrappedFetch = function (input) {
         try { remember(typeof input === 'string' ? input : (input && input.url)); } catch (e) {}
+        var requestRoute = routeKey();
         var result = originalFetch.apply(this, arguments);
         try {
           Promise.resolve(result).then(function (response) {
-            try { remember(response && response.url); } catch (e) {}
+            try { if (requestRoute === routeKey()) remember(response && response.url); } catch (e) {}
             return response;
           });
         } catch (e) {}
@@ -87,7 +98,9 @@ extension VideoParser {
   window.__noxYTMediaRead = function () {
     try {
       var entries = performance.getEntriesByType('resource');
-      for (var i = 0; i < entries.length; i++) { remember(entries[i].name); }
+      for (var i = 0; i < entries.length; i++) {
+        if (entries[i].startTime >= routeStartedAt) remember(entries[i].name);
+      }
     } catch (e) {}
     return window.__noxYTMedia || [];
   };

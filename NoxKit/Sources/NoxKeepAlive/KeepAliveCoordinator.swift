@@ -6,13 +6,25 @@ import NoxCore
 /// 保活调度：按「保活模式」决定何时启动 —— 跟随下载任务（有活跃任务才启动）
 /// 或启动即常驻；任务全部结束 / 取消（跟随模式下）时停止。
 ///
-/// 失败或被打断时**不会**自动切换到别的保活方式（避免静默改用会打断其它音频的
-/// 静音音频），也不会自动重试，只记录原因；回到前台由 `didEnterForeground()` 重建。
+/// Only explicitly enabled audio fallback changes strategies. A pending system
+/// request is exposed separately from an observed running strategy.
 @MainActor
 public final class KeepAliveCoordinator: ObservableObject {
 
     /// 当前实际生效的保活方式（可能因降级与偏好不同）。
     @Published private(set) var activeMode: KeepAliveMode = .off
+    @Published public private(set) var executionState = KeepAliveExecutionState(phase: .idle, mode: .off)
+
+    public var executionStatePublisher: AnyPublisher<KeepAliveExecutionState, Never> {
+        $executionState.removeDuplicates().eraseToAnyPublisher()
+    }
+
+    private func setExecution(_ phase: KeepAliveExecutionState.Phase, mode: KeepAliveMode) {
+        guard executionState.phase != phase || executionState.mode != mode else { return }
+        activeMode = phase == .running ? mode : .off
+        executionState = KeepAliveExecutionState(phase: phase, mode: mode)
+        logTransition("execution changed", detail: "phase=\(phase.rawValue) mode=\(mode.rawValue)")
+    }
     /// 最近一次失败原因，用于设置页提示。
     @Published private(set) var lastError: String?
     /// PiP 真正进入激活状态的事件。Live Activity 用它等待 PiP 完成启动。
@@ -31,8 +43,7 @@ public final class KeepAliveCoordinator: ObservableObject {
     /// 当前任务正在等待 PiP 启动完成，Live Activity 应暂缓创建。
     public var isWaitingForPictureInPictureStart: Bool {
         guard preferredMode == .pictureInPicture, keepAliveNeeded else { return false }
-        guard activeMode == .off || activeMode == .pictureInPicture else { return false }
-        return !pictureInPicture.isDisplaying
+        return executionState.mode == .pictureInPicture && executionState.isPending
     }
 
     /// 当前实际生效保活方式的变化。Live Activity 用它判断何时让位给
@@ -87,23 +98,18 @@ public final class KeepAliveCoordinator: ObservableObject {
     /// 保活失效且仍有任务时是否发送本地通知。
     public var notificationsEnabled = false
 
-    /// 画中画共存保护不可用时用户选择的兜底方案。
+    /// 公开接口无法保证跨 App 画中画共存时用户选择的策略。
     public var piPCoexistenceFallback: PiPCoexistenceFallback = .keepAlive {
         didSet {
             pictureInPicture.coexistenceFallback = piPCoexistenceFallback
-            if activeMode == .pictureInPicture, pictureInPicture.isActive,
-               !pictureInPicture.isCoexistenceInstalled, piPCoexistenceFallback != .keepAlive {
-                // 用户把「继续用画中画」改成了别的，而当前这档并无共存保护：按新选择重建。
+            if executionState.mode == .pictureInPicture, piPCoexistenceFallback != oldValue {
                 deactivate()
                 reconcile()
             }
         }
     }
 
-    /// 画中画窗口高度（pt）。
-    ///
-    /// 只把尺寸变化即时应用到正在运行的画中画，**不重建会话**：
-    /// 刚停掉就立刻重启常被系统拒绝，会让保活直接失效。
+    /// 保留既有持久偏好的兼容入口；公开 PiP 窗口尺寸由系统管理。
     public var pipWindowHeight: Double = NoxDefaults.defaultPiPWindowHeight {
         didSet {
             guard pipWindowHeight != oldValue else { return }
@@ -175,7 +181,7 @@ public final class KeepAliveCoordinator: ObservableObject {
     /// 不应该常驻，否则会浪费系统预算，也更容易被系统终止。
     private var keepAliveNeeded: Bool {
         guard preferredMode.startsKeepAlive else { return false }
-        if targetMode == .continuedProcessing { return hasActiveTasks }
+        if preferredMode == .continuedProcessing { return hasActiveTasks }
         return hasActiveTasks || lifetime == .alwaysOn
     }
 
@@ -189,17 +195,28 @@ public final class KeepAliveCoordinator: ObservableObject {
         pictureInPicture.verboseLogging = verboseLogging
         // 回调可能来自非主线程（音频中断通知等），显式跳回主线程再改状态。
         silentAudio.onInterruption = { [weak self] in
-            Task { @MainActor in self?.handleInterruption() }
+            Task { @MainActor in self?.handleInterruption(from: .silentAudio) }
+        }
+        silentAudio.onSuspension = { [weak self] in
+            guard let self, self.keepAliveNeeded, self.executionState.mode == .silentAudio else { return }
+            self.setExecution(.interrupted, mode: .silentAudio)
+            self.reportInterruption()
         }
         pictureInPicture.onDidStart = { [weak self] in
             Task { @MainActor in
                 guard let self else { return }
+                guard self.keepAliveNeeded, self.targetMode == .pictureInPicture,
+                      self.pictureInPicture.isLive else { return }
+                self.setExecution(.running, mode: .pictureInPicture)
                 self.pictureInPictureStartGeneration &+= 1
                 self.verboseLog("PiP didStart 已发布 · generation=\(self.pictureInPictureStartGeneration)")
             }
         }
         pictureInPicture.onInterruption = { [weak self] in
-            Task { @MainActor in self?.handleInterruption() }
+            Task { @MainActor in
+                guard let self, !self.pictureInPicture.isStarting, !self.pictureInPicture.isLive else { return }
+                self.handleInterruption(from: .pictureInPicture)
+            }
         }
         pictureInPicture.onStartFailure = { [weak self] in
             Task { @MainActor in self?.handleStartFailure() }
@@ -208,7 +225,14 @@ public final class KeepAliveCoordinator: ObservableObject {
             Task { @MainActor in self?.onLog?("[keepalive.pip] \(message)") }
         }
         ContinuedProcessingBridge.onInterruption = { [weak self] in
-            Task { @MainActor in self?.handleInterruption() }
+            Task { @MainActor in
+                guard !ContinuedProcessingBridge.isLive else { return }
+                self?.handleInterruption(from: .continuedProcessing)
+            }
+        }
+        ContinuedProcessingBridge.onStarted = { [weak self] in
+            guard let self, self.keepAliveNeeded, self.targetMode == .continuedProcessing else { return }
+            self.setExecution(.running, mode: .continuedProcessing)
         }
     }
 
@@ -264,15 +288,14 @@ public final class KeepAliveCoordinator: ObservableObject {
         }
         guard wasUsingFallback || !activeStrategyIsRunning else { return }
         logTransition("foreground recovery", detail: "fallback=\(wasUsingFallback) strategyRunning=\(activeStrategyIsRunning)")
-        activeMode = .off
         reconcile()
     }
 
     /// 当前生效的保活策略是否真的还在运行。
     private var activeStrategyIsRunning: Bool {
-        switch activeMode {
+        switch executionState.mode {
         case .off, .foregroundOnly: return false
-        case .continuedProcessing: return ContinuedProcessingBridge.isLive
+        case .continuedProcessing: return ContinuedProcessingBridge.isRunning
         case .silentAudio: return silentAudio.isLive
         case .pictureInPicture: return pictureInPicture.isLive
         }
@@ -280,6 +303,7 @@ public final class KeepAliveCoordinator: ObservableObject {
 
     /// 把下载进度同步给持续处理任务，让系统知道任务仍在推进。
     public func updateProgress(_ fraction: Double) {
+        pictureInPicture.updateProgress(fraction)
         guard activeMode == .continuedProcessing else { return }
         ContinuedProcessingBridge.updateProgress(fraction)
     }
@@ -310,6 +334,7 @@ public final class KeepAliveCoordinator: ObservableObject {
         // Consume before starting, including failures and cancellation.
         auxiliaryAttemptedSinceLaunch = true
         auxiliaryStartPending = true
+        setExecution(.starting, mode: .pictureInPicture)
         auxiliaryGeneration += 1
         let generation = auxiliaryGeneration
         auxiliaryPictureInPicture.start(closeAfterStarting: lifetime == .alwaysOn) { [weak self] started in
@@ -342,9 +367,6 @@ public final class KeepAliveCoordinator: ObservableObject {
         // 记录里的保活方式可能已经掉了（系统结束 / 启动失败 / 之前拿不到宿主窗口），
         // 但 `activeMode` 还停留在旧值 —— 那样 `activate` 会被 `guard activeMode != mode`
         // 挡掉，表现就是「继续/重试任务时拉不起保活」。这里按真实存活状态纠正一次。
-        if activeMode != .off, !activeStrategyIsRunning {
-            activeMode = .off
-        }
         activate(targetMode)
     }
 
@@ -359,17 +381,19 @@ public final class KeepAliveCoordinator: ObservableObject {
             }
             return
         }
-        guard activeMode != mode else {
-            verboseLog("activate 跳过：当前已是 \(mode.title)")
+        if executionState.mode == mode, executionState.isPending,
+           (mode == .pictureInPicture && pictureInPicture.isStarting
+            || mode == .continuedProcessing && ContinuedProcessingBridge.isLive) {
             return
         }
+        if mode == .silentAudio, silentAudio.isWaitingForInterruptionEnd { return }
 
         // 目标策略其实还在运行（例如系统结束回调没送达、记录停在了 `.off`）：
         // 只纠正记录、停掉另一个策略，**不**「停掉再立刻重启」——
         // 画中画刚停就重启几乎必被系统拒绝，表现就是「拉不起保活」。
         if isRunning(mode) {
             stopOthers(than: mode)
-            activeMode = mode
+            setExecution(.running, mode: mode)
             lastError = nil
             logTransition("mode already running", detail: "target=\(mode.rawValue)")
             verboseLog("activate 仅同步状态：\(mode.title) 本来就在运行")
@@ -388,6 +412,7 @@ public final class KeepAliveCoordinator: ObservableObject {
         }
 
         stopAll()
+        setExecution(.starting, mode: mode)
         do {
             switch mode {
             case .off, .foregroundOnly:
@@ -399,7 +424,16 @@ public final class KeepAliveCoordinator: ObservableObject {
             case .pictureInPicture:
                 try pictureInPicture.start()
             }
-            activeMode = mode
+            switch mode {
+            case .continuedProcessing:
+                setExecution(ContinuedProcessingBridge.isRunning ? .running : .submitted, mode: mode)
+            case .pictureInPicture:
+                setExecution(pictureInPicture.isLive ? .running : .starting, mode: mode)
+            case .silentAudio:
+                setExecution(.running, mode: mode)
+            case .off, .foregroundOnly:
+                setExecution(.idle, mode: mode)
+            }
             lastError = nil
             logTransition("mode start requested", detail: "target=\(mode.rawValue)")
             verboseLog("activate 成功：\(mode.title)")
@@ -407,17 +441,21 @@ public final class KeepAliveCoordinator: ObservableObject {
             lastError = error.localizedDescription
             logTransition("mode start failed", detail: "target=\(mode.rawValue) error=\(error.localizedDescription)")
             verboseLog("activate 失败：\(error) preferred=\(preferredMode.title) fallback=\(piPCoexistenceFallback.title)")
-            activeMode = .off
-            // 共存保护不可用时按用户选的兜底方案处理；其余失败就停在这一档，
+            setExecution(.interrupted, mode: mode)
+            // 无法保证共存时按用户选的策略处理；其余失败就停在这一档，
             // 不再自动改用别的保活方式（静音音频会打断用户正在播放的其它音频）。
             var handled = false
             if mode == .pictureInPicture,
                (error as? KeepAliveError)?.isCoexistenceUnavailable == true,
                piPCoexistenceFallback == .silentAudio {
+                fallbackMode = .silentAudio
                 activate(.silentAudio)
                 handled = true
             }
-            if !handled, mode != .silentAudio, allowsSilentAudioFallback {
+            let explicitlyStoppedPiP = mode == .pictureInPicture
+                && (error as? KeepAliveError)?.isCoexistenceUnavailable == true
+                && piPCoexistenceFallback == .stop
+            if !handled, !explicitlyStoppedPiP, mode != .silentAudio, allowsSilentAudioFallback {
                 fallbackMode = .silentAudio
                 logTransition("fallback selected", detail: "target=\(KeepAliveMode.silentAudio.rawValue)")
                 activate(.silentAudio)
@@ -435,12 +473,12 @@ public final class KeepAliveCoordinator: ObservableObject {
             logTransition("mode stop requested", detail: "previous=\(activeMode.rawValue)")
         }
         stopAll()
-        activeMode = .off
+        setExecution(.idle, mode: .off)
     }
 
     private func stopAll() {
         ContinuedProcessingBridge.stop()
-        if silentAudio.isActive { silentAudio.stop() }
+        silentAudio.stop()
         // 以真实显示状态兜底：启动/停止竞态下 isActive 可能已经是 false，
         // 但系统窗口仍然弹了出来。
         if pictureInPicture.isActive || pictureInPicture.isDisplaying {
@@ -448,11 +486,11 @@ public final class KeepAliveCoordinator: ObservableObject {
         }
     }
 
-    /// 策略是否真的还在运行（画中画把「正在建立中」也算活着）。
+    /// Observable started state only. Pending requests are tracked separately.
     private func isRunning(_ mode: KeepAliveMode) -> Bool {
         switch mode {
         case .off, .foregroundOnly: return false
-        case .continuedProcessing: return ContinuedProcessingBridge.isLive
+        case .continuedProcessing: return ContinuedProcessingBridge.isRunning
         case .silentAudio: return silentAudio.isLive
         case .pictureInPicture: return pictureInPicture.isLive
         }
@@ -461,19 +499,19 @@ public final class KeepAliveCoordinator: ObservableObject {
     /// 只停掉除 `mode` 以外的策略。
     private func stopOthers(than mode: KeepAliveMode) {
         if mode != .continuedProcessing { ContinuedProcessingBridge.stop() }
-        if mode != .silentAudio, silentAudio.isActive { silentAudio.stop() }
+        if mode != .silentAudio { silentAudio.stop() }
         if mode != .pictureInPicture,
            pictureInPicture.isActive || pictureInPicture.isDisplaying {
             pictureInPicture.stop()
         }
     }
 
-    private func handleInterruption() {
+    private func handleInterruption(from source: KeepAliveMode) {
         verboseLog("interruption received · active=\(activeMode.rawValue) needed=\(keepAliveNeeded) preferred=\(preferredMode.rawValue)")
-        guard keepAliveNeeded, preferredMode.startsKeepAlive else { return }
-        let interrupted = activeMode
+        guard keepAliveNeeded, preferredMode.startsKeepAlive, executionState.mode == source else { return }
+        let interrupted = executionState.mode
         stopAll()
-        activeMode = .off
+        setExecution(.interrupted, mode: interrupted)
 
         // 静音音频被来电等打断后可以重试；但画中画或持续处理失效时，
         // 只有用户显式开启降级才切到静音音频，避免未经允许打断其他音频。
@@ -499,9 +537,11 @@ public final class KeepAliveCoordinator: ObservableObject {
     /// 只停止并等待用户回到前台再重建（见 `didEnterForeground()`）。
     private func handleStartFailure() {
         verboseLog("start failure callback · active=\(activeMode.rawValue) needed=\(keepAliveNeeded) preferred=\(preferredMode.rawValue)")
-        guard keepAliveNeeded, preferredMode.startsKeepAlive else { return }
+        guard keepAliveNeeded, preferredMode.startsKeepAlive,
+              executionState.mode == .pictureInPicture,
+              !pictureInPicture.isStarting, !pictureInPicture.isLive else { return }
         stopAll()
-        activeMode = .off
+        setExecution(.interrupted, mode: executionState.mode)
         if allowsSilentAudioFallback {
             fallbackMode = .silentAudio
             logTransition("start failure fallback", detail: "target=\(KeepAliveMode.silentAudio.rawValue)")

@@ -141,6 +141,15 @@ struct SiteSettingsView: View {
                 }
 
                 Button {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                        pluginImport.retryPendingInboxPlugins()
+                    }
+                } label: {
+                    Label(L("重试待导入插件"), systemImage: "arrow.clockwise")
+                }
+                .disabled(pluginImport.isImporting || pluginImport.prompt != nil)
+
+                Button {
                     withAnimation(.easeInOut(duration: 0.2)) {
                         editMode = .active
                     }

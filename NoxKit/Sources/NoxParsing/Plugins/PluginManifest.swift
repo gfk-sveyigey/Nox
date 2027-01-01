@@ -75,7 +75,8 @@ struct PluginManifest: Decodable {
         guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
             return false
         }
-        guard let host = url.host else { return false }
+        guard let host = url.host, !host.isEmpty, url.user == nil, url.password == nil,
+              url.port == nil || url.port == (scheme == "https" ? 443 : 80) else { return false }
         return (network ?? []).contains { Self.host(host, matches: $0) }
     }
 
@@ -178,11 +179,12 @@ struct PluginManifest: Decodable {
     }
 
     private static func isValidHostPattern(_ value: String) -> Bool {
-        guard !value.isEmpty, value != "*" else { return false }
-        if value.hasPrefix("*.") {
-            return value.count > 2 && !value.dropFirst(2).contains("*")
+        let name = value.hasPrefix("*.") ? String(value.dropFirst(2)) : value
+        guard !name.isEmpty, name.utf8.count <= 253, !name.hasSuffix("."),
+              name.range(of: "^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$", options: .regularExpression) != nil else { return false }
+        return name.split(separator: ".", omittingEmptySubsequences: false).allSatisfy {
+            !$0.isEmpty && $0.count <= 63 && !$0.hasPrefix("-") && !$0.hasSuffix("-")
         }
-        return !value.contains("*")
     }
 
     private static func host(_ rawHost: String, matches rawPattern: String) -> Bool {

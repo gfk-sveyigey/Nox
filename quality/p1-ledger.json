@@ -1,0 +1,583 @@
+{
+  "schema": 1,
+  "prepared_at_utc": "2027-01-01T07:27:04.390Z",
+  "baseline_branch": "dev",
+  "baseline_sha": "459c76913cb5583281626836d2f47d4a62bf268e",
+  "status_rule": "代码P1始终保留P1；阶段进行中不等于阻塞；helper或历史绿灯不算修复通过；设备专属另列",
+  "contract_owners": {
+    "K01": "浏览",
+    "K02": "下载",
+    "K03": "浏览，下载保存消费",
+    "K04": "下载",
+    "K05": "平台",
+    "K06": "下载",
+    "K07": "平台，浏览导入协作",
+    "K08": "平台",
+    "K09": "质量"
+  },
+  "entries": [
+    {
+      "id": "P1-D01",
+      "priority": "P1",
+      "title": "同名成品不可覆盖",
+      "source_mapping": "Q06; D-R1/D-Q7; K06",
+      "trigger": "不同record同名并发合并、预存同名文件、后缀耗尽",
+      "baseline_confirmation": "基线uniqueFilename仅查已存在文件；FileAssembly在await前选名且最终先remove目标。源码确认，后果未运行复现。",
+      "owner": "下载",
+      "owner_files": [
+        "NoxKit/Sources/NoxDownload/Transfer/FileNaming.swift",
+        "NoxKit/Sources/NoxDownload/Transfer/FileAssembly.swift",
+        "NoxKit/Sources/NoxCore/Storage/DownloadCommitStore.swift"
+      ],
+      "fix_input": "生产CommitStore无覆盖发布、文件与record绑定",
+      "independent_regression": [
+        "CommitAndGenerationTests：预存/同名/并发/删除互不影响",
+        "下载域真实manager提交测试"
+      ],
+      "verification_layers": [
+        "三域冻结后的独立代码审查",
+        "Actions iOS Simulator；实际调用链与受控文件/请求"
+      ],
+      "status": "实施中，待领域冻结后独立审查及Actions，尚未验收通过",
+      "remaining_code_acceptance": "冻结后审普通/HLS实际都走提交路径，逐字节核两个成品及记录独立",
+      "device_only_followup": "quality/device-acceptance.md；不代替本条代码修复与受控验证"
+    },
+    {
+      "id": "P1-D02",
+      "priority": "P1",
+      "title": "HTTP区间、长度与资源身份",
+      "source_mapping": "Q04/Q05; D-R2/D-Q1-Q3; A01; K06",
+      "trigger": "错误Range、200忽略Range、同长资源替换、HTML/JSON/压缩或截断响应",
+      "baseline_confirmation": "基线probe只取长度，完成未逐片核206和区间，尺寸不能证明身份。源码确认，未运行复现。",
+      "owner": "下载",
+      "owner_files": [
+        "NoxKit/Sources/NoxCore/Models/DownloadResourceIdentity.swift",
+        "NoxKit/Sources/NoxDownload/Transfer/RemoteProbe.swift",
+        "NoxKit/Sources/NoxDownload/Transfer/SegmentCompletion.swift"
+      ],
+      "fix_input": "强ETag+最终URL绑定才拼接；无强验证使用单响应完整重下",
+      "independent_regression": [
+        "ResponseIntegrityTests",
+        "NoxDownloadRegressionTests/DownloadP1NetworkTests.swift实际传输"
+      ],
+      "verification_layers": [
+        "三域冻结后的独立代码审查",
+        "Actions iOS Simulator；实际调用链与受控文件/请求"
+      ],
+      "status": "实施中，待领域冻结后独立审查及Actions，尚未验收通过",
+      "remaining_code_acceptance": "审验证helper实际接入每个响应；无强ETag完整成功允许；异常不得finished",
+      "device_only_followup": "quality/device-acceptance.md；不代替本条代码修复与受控验证"
+    },
+    {
+      "id": "P1-D03",
+      "priority": "P1",
+      "title": "旧运行代次不能写盘或回写错误",
+      "source_mapping": "Q05/Q07; D-R3/D-Q8-Q9; A06; K04",
+      "trigger": "append/merge期间暂停删除retry，释放旧成功或错误回调",
+      "baseline_confirmation": "基线写盘前后查token而I/O本身无屏障；旧merge catch未复核，HLS raw可在context前写盘。",
+      "owner": "下载",
+      "owner_files": [
+        "NoxKit/Sources/NoxCore/Storage/DownloadRunGuard.swift",
+        "NoxKit/Sources/NoxCore/Storage/DownloadStorage.swift",
+        "NoxKit/Sources/NoxDownload/Transfer/SegmentCompletion.swift",
+        "NoxKit/Sources/NoxDownload/Transfer/FileAssembly.swift"
+      ],
+      "fix_input": "每次写入/清理/异常状态走run guard，invalidate为写屏障",
+      "independent_regression": [
+        "CommitAndGenerationTests：失效guard真实append/concatenate及旧清理不得改新文件",
+        "下载域迟到成功/异常/暂停state测试"
+      ],
+      "verification_layers": [
+        "三域冻结后的独立代码审查",
+        "Actions iOS Simulator；实际调用链与受控文件/请求"
+      ],
+      "status": "实施中，待领域冻结后独立审查及Actions，尚未验收通过",
+      "remaining_code_acceptance": "必须审manager成功/catch/cleanup/HLS raw接线；guard helper通过不单独结案",
+      "device_only_followup": "quality/device-acceptance.md；不代替本条代码修复与受控验证"
+    },
+    {
+      "id": "P1-D04",
+      "priority": "P1",
+      "title": "session与task身份及冷恢复认领",
+      "source_mapping": "Q05/Q14; D-R4/D-Q8/Q11; A06/A08; K04/K05",
+      "trigger": "两个URLSession整数taskID相同、旧session回调、进程回收后的存活后台任务",
+      "baseline_confirmation": "基线contexts以Int索引，普通恢复依内存context；源码确认。",
+      "owner": "下载；平台生命周期",
+      "owner_files": [
+        "NoxKit/Sources/NoxDownload/DownloadManager.swift",
+        "NoxKit/Sources/NoxDownload/Transfer/SegmentCompletion.swift",
+        "NoxKit/Sources/NoxDownload/Queue/TaskQueue.swift"
+      ],
+      "fix_input": "DownloadTaskKey(session,task)及record/run/segment/nonce的taskDescription校验和受控接纳",
+      "independent_regression": [
+        "下载域session-key、taskDescription与旧回调屏障测试；冻结后独立复核"
+      ],
+      "verification_layers": [
+        "三域冻结后的独立代码审查",
+        "Actions iOS Simulator；实际调用链与受控文件/请求"
+      ],
+      "status": "实施中，待领域冻结后独立审查及Actions，尚未验收通过",
+      "remaining_code_acceptance": "无真实请求ephemeral task碰撞；所有查找/删除同key；无Scene系统行为另列DEV-03",
+      "device_only_followup": "quality/device-acceptance.md；不代替本条代码修复与受控验证"
+    },
+    {
+      "id": "P1-D05",
+      "priority": "P1",
+      "title": "成品发布与记录持久化恢复",
+      "source_mapping": "Q07/Q08; D-R5/D-Q10; A07; K06",
+      "trigger": "journal后未发布、发布后记录未落盘时退出",
+      "baseline_confirmation": "基线move→删parts→persist之间无提交恢复事务。静态确认。",
+      "owner": "下载",
+      "owner_files": [
+        "NoxKit/Sources/NoxCore/Storage/DownloadCommitStore.swift",
+        "NoxKit/Sources/NoxCore/Storage/DownloadRecordStore.swift",
+        "NoxKit/Sources/NoxDownload/Transfer/FileAssembly.swift",
+        "NoxKit/Sources/NoxDownload/HLS/HLSDownloadManager.swift"
+      ],
+      "fix_input": "持久journal，无覆盖发布，记录可靠保存后ack；墓碑阻止删后复活",
+      "independent_regression": [
+        "CommitAndGenerationTests：未ack重建幂等、journalDurable/outputPublished两故障点、删除墓碑"
+      ],
+      "verification_layers": [
+        "三域冻结后的独立代码审查",
+        "Actions iOS Simulator；实际调用链与受控文件/请求"
+      ],
+      "status": "实施中，待领域冻结后独立审查及Actions，尚未验收通过",
+      "remaining_code_acceptance": "故障只注入temp根；审persist失败保留journal且不ack，重建只有一份正确文件",
+      "device_only_followup": "quality/device-acceptance.md；不代替本条代码修复与受控验证"
+    },
+    {
+      "id": "P1-D06",
+      "priority": "P1",
+      "title": "逐条迁移、旧metadata与损坏保全",
+      "source_mapping": "Q08; D-R6/D-Q12; A09; K06",
+      "trigger": "缺metadata.updateDates、未知status、坏一条、截断primary、旧cancelled/downloading",
+      "baseline_confirmation": "基线updateDates合成Codable要求字段，AppState整数组try?；失败后persist可能覆盖。仅代码依据，未断言真实数据丢失。",
+      "owner": "下载",
+      "owner_files": [
+        "NoxKit/Sources/NoxCore/Models/DownloadMetadata.swift",
+        "NoxKit/Sources/NoxCore/Storage/DownloadRecordStore.swift",
+        "NoxKit/Sources/NoxState/AppState.swift"
+      ],
+      "fix_input": "兼容解码、逐条隔离、primary/previous、去凭据的非敏感恢复证据与错误可见",
+      "independent_regression": [
+        "MetadataCompatibilityTests（缺updateDates三项旧基线会解码失败）",
+        "RecordRecoveryTests：JSON/sealed分型、同代次正向恢复、缺失/损坏/冲突epoch与previous撤回",
+        "StateAndCaptureIntegrationTests：隔离写失败保留旧defaults、真实持久副本及新实例Cookie过滤"
+      ],
+      "verification_layers": [
+        "三域冻结后的独立代码审查",
+        "Actions iOS Simulator；实际调用链与受控文件/请求"
+      ],
+      "status": "实施中，待领域冻结后独立审查及Actions，尚未验收通过",
+      "remaining_code_acceptance": "待Actions验证有效记录保留、分型损坏证据、写失败不替换旧数据；终审实际AppState先fence后snapshot/defaults以及primary/previous/legacy同一epoch规则",
+      "device_only_followup": "quality/device-acceptance.md；不代替本条代码修复与受控验证"
+    },
+    {
+      "id": "P1-D07",
+      "priority": "P1",
+      "title": "HLS各级上下文与请求头",
+      "source_mapping": "Q01/Q04/Q11; D-R7/D-Q6; B-R5升级裁定; A03; K02",
+      "trigger": "manifest/key/segment要求UA/Authorization等头且origin不同",
+      "baseline_confirmation": "基线HLS不接metadata.requestHeaders且UA=nil；普通与HLS行为不一致。",
+      "owner": "下载；浏览受限输入",
+      "owner_files": [
+        "NoxKit/Sources/NoxDownload/HLS/HLSDownloader.swift",
+        "NoxKit/Sources/NoxDownload/HLS/HLSDownloadManager.swift",
+        "NoxKit/Sources/NoxCore/Models/DownloadRequestContext.swift"
+      ],
+      "fix_input": "HTTP/HLS/每跳redirect统一context.applying，目标受限且无自动Cookie jar",
+      "independent_regression": [
+        "RequestContextBoundaryTests为基础授权不变量",
+        "下载域DownloadP1NetworkTests实际HLS每级请求"
+      ],
+      "verification_layers": [
+        "三域冻结后的独立代码审查",
+        "Actions iOS Simulator；实际调用链与受控文件/请求"
+      ],
+      "status": "实施中，待领域冻结后独立审查及Actions，尚未验收通过",
+      "remaining_code_acceptance": "独立审network client和各级调用，单Cookie.matches不代替请求链路验收",
+      "device_only_followup": "quality/device-acceptance.md；不代替本条代码修复与受控验证"
+    },
+    {
+      "id": "P1-D08",
+      "priority": "P1",
+      "title": "HLS未支持标签及错误字节拒绝",
+      "source_mapping": "Q11; D-R8/D-Q4-Q5; A02",
+      "trigger": "KEY/MAP变化、BYTERANGE、独立音轨、错误body、空片、未知非媒体",
+      "baseline_confirmation": "基线只保留最后全局KEY/MAP、忽略标签，非零输出可finished。",
+      "owner": "下载",
+      "owner_files": [
+        "NoxKit/Sources/NoxDownload/HLS/HLSPlaylist.swift",
+        "NoxKit/Sources/NoxDownload/HLS/HLSDownloader.swift",
+        "NoxKit/Sources/NoxDownload/HLS/HLSOutput.swift"
+      ],
+      "fix_input": "未支持项明确失败；已验证TS保留.ts；无不可变身份的HLS跨run全部重取",
+      "independent_regression": [
+        "下载域DownloadP1CoreTests.swift和DownloadP1NetworkTests.swift；冻结后独立审断言"
+      ],
+      "verification_layers": [
+        "三域冻结后的独立代码审查",
+        "Actions iOS Simulator；实际调用链与受控文件/请求"
+      ],
+      "status": "实施中，待领域冻结后独立审查及Actions，尚未验收通过",
+      "remaining_code_acceptance": "不能以非零证明媒体正确；不要求未承诺跨run断点或强制MP4；播放另列DEV-01",
+      "device_only_followup": "quality/device-acceptance.md；不代替本条代码修复与受控验证"
+    },
+    {
+      "id": "P1-B01",
+      "priority": "P1",
+      "title": "Cookie授权、范围与撤回代次",
+      "source_mapping": "Q01/Q04/Q05/Q08/Q11; B-R1/D-Q6; A04; K03",
+      "trigger": "跨origin/host-only/path/Secure/expiry、清Cookie期间await、旧任务重试重启",
+      "baseline_confirmation": "基线页面Cookie字符串直接交资源并持久化；清WK不撤任务快照。按裁定独立P1，不与HLS头合并。",
+      "owner": "浏览合同；下载保存消费；平台透传",
+      "owner_files": [
+        "NoxKit/Sources/NoxCore/Models/DownloadRequestContext.swift",
+        "NoxKit/Sources/NoxState/AppState.swift",
+        "Nox/Views/Browser/BrowserActions.swift",
+        "Nox/Views/Settings/CookieManager.swift"
+      ],
+      "fix_input": "cookieAllowedOrigins显式scheme/host/effectivePort且同时满足Cookie边界；缺旧字段=[]；先同步撤回，失败不恢复凭据；缺失/损坏/冲突epoch不能恢复旧认证；会话/过期Cookie仅从持久副本去除，不改活跃context；保留未过期持久Cookie并逐请求再验",
+      "independent_regression": [
+        "RequestContextBoundaryTests：生产URLRequest、header绕过与跨port",
+        "StateAndCaptureIntegrationTests：revoke后重建无认证；实际defaults/磁盘/新实例Cookie过滤且当前内存不变",
+        "RecordRecoveryTests：旧raw头撤回、epoch不确定/previous不复活、save与primary/previous/legacy历史session过滤"
+      ],
+      "verification_layers": [
+        "三域冻结后的独立代码审查",
+        "Actions iOS Simulator；实际调用链与受控文件/请求"
+      ],
+      "status": "浏览已冻结，下载/平台协作仍实施；待独立终审与Actions，尚未验收通过",
+      "remaining_code_acceptance": "审HTTP/HLS/redirect全部消费、await前token与fence和revoke失败禁enqueue；save/previous/defaults副本去nil-expiry及过期Cookie且不突变内存，load各源不复活历史session；旧备份去凭据且不删唯一记录",
+      "device_only_followup": "quality/device-acceptance.md；不代替本条代码修复与受控验证"
+    },
+    {
+      "id": "P1-B02",
+      "priority": "P1",
+      "title": "页面代次与异步候选归属",
+      "source_mapping": "Q01; B-R2/B-Q7/Q10/Q11; A11; K01",
+      "trigger": "SPA A→B→A、规则更新、慢parse/cookie completion、旧frame消息",
+      "baseline_confirmation": "基线SPA只换URL清cache，await后无代次复核，插件同ID更新无缓存版本。",
+      "owner": "浏览",
+      "owner_files": [
+        "NoxKit/Sources/NoxBrowser/VideoParser.swift",
+        "NoxKit/Sources/NoxParsing/PageOperationIdentity.swift",
+        "NoxKit/Sources/NoxParsing/CredentialCaptureFence.swift",
+        "Nox/Views/Browser/BrowserActions.swift"
+      ],
+      "fix_input": "独立文档/规则epoch，候选来源和选择绑定，废弃旧异步结果",
+      "independent_regression": [
+        "StateAndCaptureIntegrationTests：page变化与重叠clear后旧capture失效",
+        "浏览PageIdentityTests/CredentialFenceTests/BrowserLifecycleTests"
+      ],
+      "verification_layers": [
+        "三域冻结后的独立代码审查",
+        "Actions iOS Simulator；实际调用链与受控文件/请求"
+      ],
+      "status": "浏览已冻结，待独立终审与Actions，尚未验收通过",
+      "remaining_code_acceptance": "helper不代替Browser/UI实际await复核；冻结后审所有接线和plugin revision",
+      "device_only_followup": "quality/device-acceptance.md；不代替本条代码修复与受控验证"
+    },
+    {
+      "id": "P1-B03",
+      "priority": "P1",
+      "title": "插件信任、权限与网络/超时恢复",
+      "source_mapping": "Q02/Q03; B-R3; Q0插件边界; A12",
+      "trigger": "首次安装/覆盖、越域Cookie、允许域重定向禁止域、超限响应、超时迟到",
+      "baseline_confirmation": "基线新ID自动安装、签名尾不校验、HTTP末跳/下载后才限、JS Promise超时不足覆盖同步阻塞。",
+      "owner": "浏览",
+      "owner_files": [
+        "Nox/PluginImportCoordinator.swift",
+        "NoxKit/Sources/NoxParsing/Plugins/PluginRuntime.swift",
+        "NoxKit/Sources/NoxParsing/Plugins/PluginPackage.swift"
+      ],
+      "fix_input": "明确未验证签名的信任文案和确认；原生逐跳/流量限额、native timeout与回收",
+      "independent_regression": [
+        "浏览PluginImportReviewTests.swift/PluginNetworkTests.swift/PluginRuntimeTests.swift；质量冻结后复核"
+      ],
+      "verification_layers": [
+        "三域冻结后的独立代码审查",
+        "Actions iOS Simulator；实际调用链与受控文件/请求"
+      ],
+      "status": "浏览已冻结，待独立终审与Actions，尚未验收通过",
+      "remaining_code_acceptance": "验证请求未发送到禁止域及失败后可继续解析；同步阻塞恢复仍需受控Simulator，不降为待设备",
+      "device_only_followup": "quality/device-acceptance.md；不代替本条代码修复与受控验证"
+    },
+    {
+      "id": "P1-P01",
+      "priority": "P1",
+      "title": "两个分享收件源独立扫描",
+      "source_mapping": "Q13; P-P1 Inbox/B-R7; A13; K07",
+      "trigger": "Documents/Inbox缺失不可读而Group有待导入件，手动开App",
+      "baseline_confirmation": "基线PluginImportCoordinator的Documents/Inbox guard早于Group扫描return。",
+      "owner": "平台运输；浏览唯一写PluginImportCoordinator",
+      "owner_files": [
+        "Nox/SharedPluginInbox.swift",
+        "NoxShare/SharedPluginInbox.swift",
+        "Nox/PluginImportCoordinator.swift",
+        "NoxKit/Sources/NoxActivity/PluginTransferStore.swift"
+      ],
+      "fix_input": "两源独立合并，失败不挡另源，确收和重试可追踪",
+      "independent_regression": [
+        "平台NoxPlatformRegressionTests隔离收件箱",
+        "浏览PluginImportReviewTests"
+      ],
+      "verification_layers": [
+        "三域冻结后的独立代码审查",
+        "Actions iOS Simulator；实际调用链与受控文件/请求"
+      ],
+      "status": "实施中，待领域冻结后独立审查及Actions，尚未验收通过",
+      "remaining_code_acceptance": "无Inbox有Group必须受控验证；真实签名AppGroup能力单列DEV-02",
+      "device_only_followup": "quality/device-acceptance.md；不代替本条代码修复与受控验证"
+    },
+    {
+      "id": "P1-P02",
+      "priority": "P1",
+      "title": "分享逐件交付、确收与失败保留",
+      "source_mapping": "Q12/Q13; P-P1 batch/Q0分享; A13; K07",
+      "trigger": "部分附件写失败、无Group、全失败、检查/安装失败或取消",
+      "baseline_confirmation": "基线compactMap有一成功即短链，无Group只fallback首件，失败副本可能被删。",
+      "owner": "平台运输；浏览导入协作",
+      "owner_files": [
+        "NoxShare/ShareViewController.swift",
+        "Nox/SharedPluginInbox.swift",
+        "NoxKit/Sources/NoxActivity/PluginTransferStore.swift",
+        "Nox/PluginImportCoordinator.swift"
+      ],
+      "fix_input": "每附件明确可恢复结果，消费成功才清理；失败保留与主动丢弃分开",
+      "independent_regression": [
+        "平台temp inbox事务回归",
+        "浏览PluginImportReviewTests"
+      ],
+      "verification_layers": [
+        "三域冻结后的独立代码审查",
+        "Actions iOS Simulator；实际调用链与受控文件/请求"
+      ],
+      "status": "实施中，待领域冻结后独立审查及Actions，尚未验收通过",
+      "remaining_code_acceptance": "核写入/拒绝唤起/取消/安装失败实际分支；open invoked不等于收件；跨进程另列DEV-02",
+      "device_only_followup": "quality/device-acceptance.md；不代替本条代码修复与受控验证"
+    },
+    {
+      "id": "P1-P03",
+      "priority": "P1",
+      "title": "无Scene唤醒及系统handler屏障",
+      "source_mapping": "Q14; P-P1 background/D-R4; A08; K04/K05",
+      "trigger": "冷唤醒、未知identifier、多个handler、didFinishEvents早于异步持久化",
+      "baseline_confirmation": "基线仅保存handler，服务按需构造，complete没有MainActor持久化屏障。",
+      "owner": "平台入口；下载引擎和BackgroundSessionEvents",
+      "owner_files": [
+        "Nox/NoxApp.swift",
+        "Nox/AppServices.swift",
+        "Nox/BackgroundRecovery.swift",
+        "NoxKit/Sources/NoxDownload/Support/BackgroundSessionEvents.swift",
+        "NoxKit/Sources/NoxDownload/Transfer/SegmentCompletion.swift"
+      ],
+      "fix_input": "identifier白名单、无Scene主动接管；真实didFinishEvents后排空I/O及记录，main上恰一次complete",
+      "independent_regression": [
+        "下载NoxDownloadRegressionTests的completion等待屏障",
+        "平台原生回归和入口审查"
+      ],
+      "verification_layers": [
+        "三域冻结后的独立代码审查",
+        "Actions iOS Simulator；实际调用链与受控文件/请求"
+      ],
+      "status": "实施中，待领域冻结后独立审查及Actions，尚未验收通过",
+      "remaining_code_acceptance": "BGTask success仅恢复调度返回；代码/受控验证仍P1；系统挂起回收强退分开见DEV-03",
+      "device_only_followup": "quality/device-acceptance.md；不代替本条代码修复与受控验证"
+    },
+    {
+      "id": "P1-P04",
+      "priority": "P1",
+      "title": "PiP/持续处理的真实执行状态",
+      "source_mapping": "Q15/Q16; P-P1 PiP; P-P2 submitted为本批重点; A14; K08",
+      "trigger": "PiP建立中未显示/possible=false/系统取消、continued仅submitted",
+      "baseline_confirmation": "基线PiP isLive包含建立中，有内部KVC/hooks保护风险；submitted可提前影响活动。",
+      "owner": "平台",
+      "owner_files": [
+        "NoxKit/Sources/NoxKeepAlive/PictureInPictureKeepAlive.swift",
+        "NoxKit/Sources/NoxKeepAlive/PiPHiddenReferenceControls.swift",
+        "NoxKit/Sources/NoxKeepAlive/PiPCoexistenceProtection.swift",
+        "NoxKit/Sources/NoxKeepAlive/ContinuedProcessingKeepAlive.swift",
+        "Nox/DownloadLiveActivityManager.swift"
+      ],
+      "fix_input": "starting/submitted/running/interrupted统一；后台实际running才允许执行；内部API保护/降级",
+      "independent_regression": [
+        "平台NoxPlatformRegressionTests",
+        "冻结后审publisher、下载gate和活动消费"
+      ],
+      "verification_layers": [
+        "三域冻结后的独立代码审查",
+        "Actions iOS Simulator；实际调用链与受控文件/请求"
+      ],
+      "status": "实施中，待领域冻结后独立审查及Actions，尚未验收通过",
+      "remaining_code_acceptance": "不把starting当中断或未显示当active；内部接口代码P1保留待审；实际显示共存DEV-04",
+      "device_only_followup": "quality/device-acceptance.md；不代替本条代码修复与受控验证"
+    },
+    {
+      "id": "P1-P05",
+      "priority": "P1",
+      "title": "扩展API约束及打开结果",
+      "source_mapping": "Q12/Q13/Q17; P-P1 extension; A13; K07/K09",
+      "trigger": "extension-safe编译、responder/extensionContext拒绝或无回调",
+      "baseline_confirmation": "基线Share使用UIApplication.open且不观察结果；无真实日志不能断言编译失败或打开有效。",
+      "owner": "平台；质量提供编译/产物",
+      "owner_files": [
+        "NoxShare/ShareViewController.swift",
+        "Nox/IncomingURLRouter.swift",
+        "Nox.xcodeproj/project.pbxproj"
+      ],
+      "fix_input": "扩展可用API和可恢复提示；实际构建两个appex并核扩展点",
+      "independent_regression": [
+        "Actions四域回归+unsigned device build",
+        "product-report三bundle检查",
+        "平台路由测试"
+      ],
+      "verification_layers": [
+        "三域冻结后的独立代码审查",
+        "Actions iOS Simulator；实际调用链与受控文件/请求"
+      ],
+      "status": "实施中，待领域冻结后独立审查及Actions，尚未验收通过",
+      "remaining_code_acceptance": "真实Actions availability诊断仍待执行；签名后拒绝打开提示和剪贴板另列DEV-02",
+      "device_only_followup": "quality/device-acceptance.md；不代替本条代码修复与受控验证"
+    },
+    {
+      "id": "P1-Q01",
+      "priority": "P1",
+      "title": "回归接入、工具链与候选证据",
+      "source_mapping": "Q17/Q18; Q0首项P1; K09",
+      "trigger": "零测试、混合跳过、影子身份或summary/tree矛盾仍绿；嵌套代码/扩展绕过；缺环境或artifact无源码/版本/摘要",
+      "baseline_confirmation": "基线无测试targets，CI浅smoke；旧gh未登录仅历史，本轮已实测恢复账号。",
+      "owner": "质量",
+      "owner_files": [
+        ".github/workflows/build-dev.yml",
+        "quality/ci/nox_ci.py",
+        "quality/ci/checks.py",
+        "quality/ci/xcresult.py",
+        "NoxKit/Tests/NoxQualityRegressionTests/"
+      ],
+      "fix_input": "dev事件和checkout SHA、实际工具链/签名设置；四域精确bundle/class/method与34质量方法、全部无跳过且summary/tree规范化计数相等；完整递归bundle集合与原生代码允许清单、每slice签名命令检查；ZIP/IPA分层摘要",
+      "independent_regression": [
+        "quality/ci/test_checks.py：26项便携测试已执行",
+        "原reviewer原始11输入重放：合法1接受/非法10拒绝，原6错误接受均已拒绝",
+        "34项质量XCTest待Actions；原始summary/tests及xcresult留存",
+        "历史run51548303511 IPA重检通过仅为旧链路证据"
+      ],
+      "verification_layers": [
+        "三域冻结后的独立代码审查",
+        "Actions iOS Simulator；实际调用链与受控文件/请求"
+      ],
+      "status": "R1-R5质量修订已准备，便携检查通过；待同reviewer复核与精确SHA Actions，尚未验收通过",
+      "remaining_code_acceptance": "本批尚未编译/Apple测试/产生候选；真实Xcode输出须符合精确身份/计数，未知schema保留原始JSON并失败关闭；工件与诊断各14日；未来精确run等待归协调人",
+      "device_only_followup": "quality/device-acceptance.md；不代替本条代码修复与受控验证"
+    },
+    {
+      "id": "P1-Q02",
+      "priority": "P1",
+      "title": "Release源码/tag/资产与跳过误报",
+      "source_mapping": "Q17; Q0发布可追溯性P1; K09",
+      "trigger": "合并后main移动、已有版本tag、并行Release",
+      "baseline_confirmation": "基线checkout main、无concurrency、已有tag跳build仍成功、未显式target_commitish。",
+      "owner": "质量",
+      "owner_files": [
+        ".github/workflows/build-and-release.yml",
+        "quality/ci/nox_ci.py"
+      ],
+      "fix_input": "checkout并校验merge_commit_sha；串行；重复tag明确失败；target_commitish固定SHA；验证后发布manifest/摘要",
+      "independent_regression": [
+        "交付门槛便携负向测试与YAML/bash结构检查",
+        "本批不触发Release"
+      ],
+      "verification_layers": [
+        "三域冻结后的独立代码审查",
+        "Actions iOS Simulator；实际调用链与受控文件/请求"
+      ],
+      "status": "质量实施已准备，便携检查通过；待精确SHA Actions，尚未验收通过",
+      "remaining_code_acceptance": "工作流已改未运行；未操作main/PR/tag/Release；本批候选仅dev工作流",
+      "device_only_followup": "quality/device-acceptance.md；不代替本条代码修复与受控验证"
+    }
+  ],
+  "quality_revision_at_utc": "2027-01-01T08:16:29.582911+00:00",
+  "domain_handoffs": {
+    "browser": {
+      "item": "21",
+      "dispatch": "ctx_7dd49bb8b291",
+      "source_message_id": "msg_9727c6e0d0eb",
+      "status": "协调人报告正式冻结；本轮未独立作业务通过结论",
+      "baseline_sha": "459c76913cb5583281626836d2f47d4a62bf268e",
+      "reported_candidate_file_count": 48,
+      "reported_apple_test_count": 31,
+      "apple_execution": "待Actions",
+      "reported_local_checks": "JavaScript 7/7；59 Swift语法检查；均为领域自报输入"
+    },
+    "download_platform": "未全冻结，Git集成门槛未解除"
+  },
+  "quality_review_fixes": [
+    {
+      "id": "R1",
+      "priority": "P1",
+      "parent_id": "P1-Q01",
+      "trigger": "Passed/Skipped混合以及未知/缺失结果",
+      "files": [
+        "quality/ci/xcresult.py",
+        "quality/ci/test_checks.py"
+      ],
+      "change": "summary与逐例/repetition均必须全部Passed且skipped=0；缺失case结果与未知状态失败关闭",
+      "executed": "便携负例与原mixed-passed-and-skipped重放已拒绝",
+      "status": "修订待独立复核；真实Apple输出待Actions"
+    },
+    {
+      "id": "R2",
+      "priority": "P1",
+      "parent_id": "P1-Q01",
+      "trigger": "Shadow target/class、错误归属、32叶子summary=1、重复或未知节点",
+      "files": [
+        "quality/ci/xcresult.py",
+        "quality/ci/checks.py",
+        "quality/ci/test_checks.py"
+      ],
+      "change": "类型层级、精确bundle/class/method、可用identifier交叉核对；重复逻辑身份拒绝，明确repetition归一且全通过；规范化叶子数等于summary",
+      "executed": "原影子target/class和summary矛盾反例均拒绝；新增跨target冒领/重复/迭代/未知结构负例通过",
+      "status": "修订待独立复核；真实CI格式适配仍需原始JSON且保持失败关闭"
+    },
+    {
+      "id": "R3",
+      "priority": "P1",
+      "parent_id": "P1-D06",
+      "trigger": "未知记录status生成JSON与sealed二进制quarantine",
+      "files": [
+        "NoxKit/Tests/NoxQualityRegressionTests/RecordRecoveryTests.swift"
+      ],
+      "change": "按quarantine-record-*.json和quarantine-raw-*.sealed分别用JSON/Data验证；不吞解码错误，保留记录及合成明文不泄断言",
+      "executed": "定点核对实际生产quarantine分支；XCTest未执行",
+      "status": "fixture修订待reviewer及Actions"
+    },
+    {
+      "id": "R4",
+      "priority": "P1",
+      "parent_id": "P1-B01",
+      "trigger": "fixture无epoch或调用方B却要求恢复A；previous跨epoch复活",
+      "files": [
+        "NoxKit/Tests/NoxQualityRegressionTests/RecordRecoveryTests.swift",
+        "NoxKit/Tests/NoxQualityRegressionTests/StateAndCaptureIntegrationTests.swift"
+      ],
+      "change": "按saveGeneration(A)/save(A)/caller(A)建立正向；缺失/损坏/冲突epoch换新代次保全记录去认证；previous不得恢复旧认证；追加会话Cookie持久副本与各load源/新实例回归",
+      "executed": "核对协调人msg_0a7ca404d2e3合同及当前Store/AppState真实调用顺序；34项清单已更新，XCTest未执行",
+      "status": "fixture修订待reviewer及Actions；下载实际接线终审未完成"
+    },
+    {
+      "id": "R5",
+      "priority": "P2",
+      "delivery_gate": true,
+      "parent_id": "P1-Q01",
+      "trigger": "嵌套签名framework或允许appex内Extra.appex",
+      "files": [
+        "quality/ci/checks.py",
+        "quality/ci/test_checks.py"
+      ],
+      "change": "递归精确bundle路径；扫描全部Mach-O及fat slices，拒绝LC_CODE_SIGNATURE、未声明原生代码/framework及未知可执行载荷；仅3入口与可选debug dylib",
+      "executed": "原两IPA反例拒绝；新增nested/app/appex/framework/universal负例通过；真实历史IPA3 bundle/3 native/18资源通过",
+      "status": "修订待独立复核；本批新IPA待Actions"
+    }
+  ]
+}

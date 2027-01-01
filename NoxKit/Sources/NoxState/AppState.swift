@@ -124,8 +124,61 @@ public final class AppState: ObservableObject {
     private let appearanceModeKey = "Nox.appearanceMode"
     private let disabledSitesKey = "Nox.disabledSites"
 
-    public init() {
+    private let defaults: UserDefaults
+    private let recordStore: DownloadRecordStore
+    @Published public private(set) var downloadPersistenceError: String?
+    public private(set) var downloadCredentialGeneration: UUID
+
+    public init(defaults: UserDefaults = .standard, downloadStoreDirectory: URL? = nil) {
+        self.defaults = defaults
+        let directory: URL
+        if let downloadStoreDirectory { directory = downloadStoreDirectory }
+        else if defaults === UserDefaults.standard {
+            directory = DownloadStorage.rootDirectory.appendingPathComponent("Records", isDirectory: true)
+        } else {
+            let isolatedID = defaults.string(forKey: "Nox.isolatedDownloadStoreID") ?? UUID().uuidString
+            defaults.set(isolatedID, forKey: "Nox.isolatedDownloadStoreID")
+            directory = FileManager.default.temporaryDirectory.appendingPathComponent("NoxIsolatedRecords", isDirectory: true)
+                .appendingPathComponent(isolatedID, isDirectory: true)
+        }
+        recordStore = DownloadRecordStore(directory: directory)
+        downloadCredentialGeneration = defaults.string(forKey: "Nox.downloadCredentialGeneration").flatMap(UUID.init(uuidString:)) ?? UUID()
         load()
+    }
+
+    @discardableResult
+    public func persistDownloadsReliably() -> Bool {
+        let epochSaved = recordStore.saveGeneration(downloadCredentialGeneration)
+        let saved = recordStore.save(downloads, generation: downloadCredentialGeneration) && epochSaved
+        downloadPersistenceError = saved ? nil : (recordStore.error ?? "Download credential state could not be persisted.")
+        if saved {
+            defaults.set(downloadCredentialGeneration.uuidString, forKey: "Nox.downloadCredentialGeneration")
+            let snapshot = DownloadRecordStore.persistenceCopy(downloads, generation: downloadCredentialGeneration)
+            if let data = try? JSONEncoder().encode(snapshot) { defaults.set(data, forKey: downloadsKey) }
+        }
+        return saved
+    }
+
+    @discardableResult
+    public func revokeDownloadCredentials() -> Bool {
+        downloadCredentialGeneration = UUID()
+        for index in downloads.indices {
+            downloads[index].cookieHeader = nil
+            var metadata = downloads[index].metadata ?? DownloadMetadata()
+            metadata.requestContext = (metadata.requestContext ?? .legacy(sourcePageURL: metadata.originalPageURL,
+                headers: metadata.requestHeaders ?? [:], generation: downloadCredentialGeneration))
+                .withdrawingCredentials(generation: downloadCredentialGeneration)
+            metadata.requestHeaders = nil
+            downloads[index].metadata = metadata
+        }
+        defaults.set(downloadCredentialGeneration.uuidString, forKey: "Nox.downloadCredentialGeneration")
+        let epochSaved = recordStore.saveGeneration(downloadCredentialGeneration)
+        let scrubbedBefore = recordStore.scrubBackup()
+        let saved = persistDownloadsReliably()
+        let scrubbedAfter = recordStore.scrubBackup()
+        let success = saved && epochSaved && scrubbedBefore && scrubbedAfter
+        if !success { downloadPersistenceError = "Download credential revocation could not be fully persisted." }
+        return success
     }
 
     // MARK: - 书签
@@ -213,15 +266,12 @@ public final class AppState: ObservableObject {
     // MARK: - 持久化
 
     public func persist() {
-        let defaults = UserDefaults.standard
 
         if let data = try? JSONEncoder().encode(bookmarks) {
             defaults.set(data, forKey: bookmarksKey)
         }
 
-        if let data = try? JSONEncoder().encode(downloads) {
-            defaults.set(data, forKey: downloadsKey)
-        }
+        _ = persistDownloadsReliably()
 
         defaults.set(experimentalMultiThreadDownload, forKey: multiThreadKey)
         defaults.set(multiThreadSegmentCount, forKey: segmentCountKey)
@@ -250,39 +300,20 @@ public final class AppState: ObservableObject {
     private func load() {
         // Remove obsolete history storage; download records remain untouched.
         for key in ["Nox.history", "Nox.historyRetentionMode", "Nox.historyRetentionCount", "Nox.historyRetentionDays"] {
-            UserDefaults.standard.removeObject(forKey: key)
+            defaults.removeObject(forKey: key)
         }
 
-        let defaults = UserDefaults.standard
 
         if let data = defaults.data(forKey: bookmarksKey),
            let value = try? JSONDecoder().decode([Bookmark].self, from: data) {
             bookmarks = value
         }
 
-        if let data = defaults.data(forKey: downloadsKey),
-           let value = try? JSONDecoder().decode([DownloadRecord].self, from: data) {
-            // 进程被系统回收时任务不会回调，残留的 .downloading 需要归位，
-            // 否则会永远显示「下载中」且无法重试。这里重新排队而不是标成取消：
-            // 用户在 App 内主动暂停时会明确写入 .paused，磁盘上的 .downloading
-            // 只可能来自异常终止，下次启动（包括 BGTask 后台唤醒）应自动续传。
-            downloads = value.map { record in
-                if record.status == .legacyCancelled {
-                    var migrated = record
-                    migrated.status = (record.receivedBytes ?? 0) > 0 ? .paused : .notStarted
-                    migrated.errorMessage = nil
-                    return migrated
-                }
-                guard record.status == .downloading else { return record }
-                var updated = record
-                updated.status = .queued
-                updated.errorMessage = nil
-                return updated
-            }
-            if let migrated = try? JSONEncoder().encode(downloads) {
-                defaults.set(migrated, forKey: downloadsKey)
-            }
-        }
+        let loaded = recordStore.load(legacyData: defaults.data(forKey: downloadsKey), generation: downloadCredentialGeneration)
+        downloads = loaded.records
+        downloadCredentialGeneration = loaded.generation
+        downloadPersistenceError = recordStore.error
+        _ = persistDownloadsReliably()
 
         experimentalMultiThreadDownload = defaults.bool(forKey: multiThreadKey)
 

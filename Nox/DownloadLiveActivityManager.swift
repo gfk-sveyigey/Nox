@@ -45,7 +45,7 @@ final class DownloadLiveActivityManager {
         case afterBackground = "background delayed update"
 
         var delay: Duration {
-            // 共存保护在 PiP didStart 约 1 秒后提交；创建后的更新稍晚一点发出。
+            // 系统确认 PiP 开始后稍作合并更新；此延迟不代表任何共存保证。
             self == .afterCreation ? .milliseconds(1250) : .seconds(1)
         }
     }
@@ -74,6 +74,8 @@ final class DownloadLiveActivityManager {
         let modeChanges = downloadManager.activeKeepAliveModePublisher
             .map { _ in () }
             .eraseToAnyPublisher()
+        let executionChanges = downloadManager.keepAliveExecutionStatePublisher
+            .map { _ in () }.eraseToAnyPublisher()
 
         let pictureInPictureStarted = downloadManager.pictureInPictureStartedPublisher
 
@@ -83,6 +85,7 @@ final class DownloadLiveActivityManager {
         downloads
             .merge(with: managerChanges)
             .merge(with: modeChanges)
+            .merge(with: executionChanges)
             .throttle(for: .milliseconds(250), scheduler: RunLoop.main, latest: true)
             .sink { [weak self] in
                 Task { @MainActor in self?.refresh(force: false) }
@@ -169,9 +172,7 @@ final class DownloadLiveActivityManager {
                   let activity = self.activity, activity.id == activityID,
                   self.isUsable(activity), let state = self.makeState() else { return }
 
-            let configuredHeight = self.appState.pipWindowHeight
-            let height = configuredHeight < 1 ? NoxDefaults.minimizedPiPWindowHeight : configuredHeight
-            self.logDiagnostic("\(trigger.rawValue) · id=\(activityID) pipHeight=\(height)pt")
+            self.logDiagnostic("\(trigger.rawValue) · id=\(activityID) public PiP system-managed size")
             self.updateActivity(with: state, force: true)
         }
     }
@@ -360,8 +361,18 @@ final class DownloadLiveActivityManager {
             activeCount: active.count,
             downloadingCount: downloading.count,
             bytesPerSecond: speed,
-            currentTitle: title
+            currentTitle: title,
+            executionStatus: executionStatus
         )
+    }
+
+    private var executionStatus: String? {
+        switch downloadManager.keepAliveExecutionState.phase {
+        case .starting: return L("正在请求后台方式")
+        case .submitted: return L("已提交，等待系统开始")
+        case .interrupted: return L("后台方式已中断")
+        case .idle, .running: return nil
+        }
     }
 
     private func startActivity(with state: DownloadActivityAttributes.ContentState) {
@@ -432,7 +443,8 @@ final class DownloadLiveActivityManager {
                lastState.activeCount == state.activeCount,
                lastState.downloadingCount == state.downloadingCount,
                abs(lastState.bytesPerSecond - state.bytesPerSecond) < 1,
-               lastState.currentTitle == state.currentTitle {
+               lastState.currentTitle == state.currentTitle,
+               lastState.executionStatus == state.executionStatus {
                 return
             }
         }

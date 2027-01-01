@@ -137,6 +137,11 @@ public enum DownloadStorage {
         return (attributes?[.size] as? NSNumber)?.int64Value ?? 0
     }
 
+    /// Required invalidation must fail closed if stale bytes cannot be removed.
+    public static func removeIfPresent(_ url: URL) throws {
+        if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+    }
+
     /// 已落盘的分片字节数（按分片长度封顶，避免多余字节被计入进度）
     public static func totalPartSize(segments: [DownloadSegment], in directory: URL) -> Int64 {
         segments.reduce(into: Int64(0)) { result, segment in
@@ -146,28 +151,25 @@ public enum DownloadStorage {
     }
 
     /// 把 URLSession 产出的临时文件追加到分片文件末尾（续传时是关键：不能覆盖）
-    public static func append(_ source: URL, to destination: URL) -> Bool {
+    public static func append(_ source: URL, to destination: URL, runGuard: DownloadRunGuard? = nil) -> Bool {
+        let gate = runGuard ?? DownloadRunGuard(recordID: UUID(), token: UUID())
         do {
-            if !FileManager.default.fileExists(atPath: destination.path) {
-                FileManager.default.createFile(atPath: destination.path, contents: nil)
+            try gate.access {
+                if !FileManager.default.fileExists(atPath: destination.path) {
+                    FileManager.default.createFile(atPath: destination.path, contents: nil)
+                }
             }
-
             let input = try FileHandle(forReadingFrom: source)
             defer { try? input.close() }
-
-            let output = try FileHandle(forWritingTo: destination)
+            let output = try gate.access { try FileHandle(forWritingTo: destination) }
             defer { try? output.close() }
-
-            _ = try output.seekToEnd()
-
+            try gate.access { _ = try output.seekToEnd() }
             while let chunk = try input.read(upToCount: 1 << 20), !chunk.isEmpty {
-                try output.write(contentsOf: chunk)
+                try gate.access { try output.write(contentsOf: chunk) }
             }
-
+            try gate.access { try output.synchronize() }
             return true
-        } catch {
-            return false
-        }
+        } catch { return false }
     }
 
     /// 清掉很久以前中断的合并留下的临时文件。
@@ -227,13 +229,15 @@ public enum DownloadStorage {
         private let lock = NSLock()
         private var busy = Set<String>()
 
-        public func acquire(_ key: String) async {
+        private func tryAcquire(_ key: String) -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            return busy.insert(key).inserted
+        }
+        public func acquire(_ key: String) async throws {
             while true {
-                lock.lock()
-                let inserted = busy.insert(key).inserted
-                lock.unlock()
-                if inserted { return }
-                try? await Task.sleep(for: .milliseconds(200))
+                try Task.checkCancellation()
+                if tryAcquire(key) { return }
+                try await Task.sleep(for: .milliseconds(20))
             }
         }
 
@@ -251,21 +255,13 @@ public enum DownloadStorage {
     public static func concatenate(
         _ parts: [URL],
         into destination: URL,
-        resumableIdentity identity: String? = nil
+        resumableIdentity identity: String? = nil,
+        runGuard: DownloadRunGuard? = nil
     ) throws {
+        let gate = runGuard ?? DownloadRunGuard(recordID: UUID(), token: UUID())
+        try gate.check()
         let fileManager = FileManager.default
         let checkpointURL = identity.map { _ in mergeStateURL(for: destination) }
-
-        if parts.count == 1, let only = parts.first {
-            if let checkpointURL {
-                try? fileManager.removeItem(at: checkpointURL)
-            }
-            try? fileManager.removeItem(at: destination)
-            // 用拷贝而不是移动：分片留在原处，进程在「拼完还没搬走」时被杀
-            // 也能重新来一遍，不会因为源文件已被移走而永久失败。
-            try fileManager.copyItem(at: only, to: destination)
-            return
-        }
 
         var resumeIndex = 0
         var resumeOffset: Int64 = 0
@@ -277,24 +273,27 @@ public enum DownloadStorage {
            state.partIndex >= 0,
            state.partIndex <= parts.count,
            state.offset >= 0,
+           state.offset == parts.prefix(state.partIndex).reduce(Int64(0), { $0 + fileSize(at: $1) }),
            fileManager.fileExists(atPath: destination.path),
            fileSize(at: destination) >= state.offset {
             resumeIndex = state.partIndex
             resumeOffset = state.offset
         } else {
-            if let checkpointURL {
-                try? fileManager.removeItem(at: checkpointURL)
+            try gate.access {
+                if let checkpointURL { try removeIfPresent(checkpointURL) }
+                try removeIfPresent(destination)
+                guard fileManager.createFile(atPath: destination.path, contents: nil) else { throw CocoaError(.fileWriteUnknown) }
             }
-            try? fileManager.removeItem(at: destination)
-            fileManager.createFile(atPath: destination.path, contents: nil)
         }
 
-        let output = try FileHandle(forWritingTo: destination)
+        let output = try gate.access { try FileHandle(forWritingTo: destination) }
         defer { try? output.close() }
 
         // 上次可能刚好写到一半：截掉检查点之后的数据，避免重复内容。
-        try output.truncate(atOffset: UInt64(resumeOffset))
-        _ = try output.seek(toOffset: UInt64(resumeOffset))
+        try gate.access {
+            try output.truncate(atOffset: UInt64(resumeOffset))
+            _ = try output.seek(toOffset: UInt64(resumeOffset))
+        }
 
         var offset = resumeOffset
 
@@ -303,7 +302,7 @@ public enum DownloadStorage {
             defer { try? input.close() }
 
             while let chunk = try input.read(upToCount: 1 << 22), !chunk.isEmpty {
-                try output.write(contentsOf: chunk)
+                try gate.access { try output.write(contentsOf: chunk) }
                 offset += Int64(chunk.count)
             }
 
@@ -313,12 +312,14 @@ public enum DownloadStorage {
                     partIndex: index + 1,
                     offset: offset
                 )
-                if let data = try? JSONEncoder().encode(state) {
-                    try? data.write(to: checkpointURL, options: .atomic)
+                try gate.access {
+                    try output.synchronize()
+                    try JSONEncoder().encode(state).write(to: checkpointURL, options: .atomic)
                 }
             }
         }
 
+        try gate.access { try output.synchronize() }
         // 检查点保留到调用方真正把成品移走（或删除任务）：
         // 如果进程刚好在「合并完成、还没移走」时被杀，下次可以直接复用。
     }

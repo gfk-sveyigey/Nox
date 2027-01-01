@@ -1,0 +1,15 @@
+✔ actual producer identity distinguishes A → B → A and resets synchronously (12.694173ms)
+✔ actual capture list rejects a slow response from an earlier SPA route (4.260872ms)
+✔ actual capture reader excludes performance entries from prior routes (1.817029ms)
+✔ actual plugin-rule reset rejects late capture callbacks with unchanged URL (1.289819ms)
+✔ actual sniffer drops pending previous-route items and labels new batches (9.049325ms)
+✔ production injected scripts are syntactically valid JavaScript (2.17504ms)
+✔ actual SPA bridge emits the current document and route rather than an unbound URL string (1.814594ms)
+ℹ tests 7
+ℹ suites 0
+ℹ pass 7
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 256.109481

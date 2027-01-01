@@ -5,12 +5,15 @@ import NoxCore
 enum HLSCrypto {
     enum Failure: LocalizedError {
         case badKeyLength(Int)
+        case badIVLength(Int)
         case cryptFailed(Int32)
 
         var errorDescription: String? {
             switch self {
             case .badKeyLength(let count):
                 return String(format: L("HLS 密钥长度错误：%d"), count)
+            case .badIVLength(let count):
+                return String(format: L("Invalid HLS IV length: %d"), count)
             case .cryptFailed(let status):
                 return String(format: L("HLS 解密失败（%d）"), status)
             }
@@ -22,10 +25,8 @@ enum HLSCrypto {
         guard key.count == kCCKeySizeAES128 else { throw Failure.badKeyLength(key.count) }
         guard !data.isEmpty else { return data }
 
-        var ivBytes = iv
-        if ivBytes.count != kCCBlockSizeAES128 {
-            ivBytes = Data(repeating: 0, count: kCCBlockSizeAES128)
-        }
+        guard iv.count == kCCBlockSizeAES128 else { throw Failure.badIVLength(iv.count) }
+        let ivBytes = iv
 
         var output = Data(count: data.count + kCCBlockSizeAES128)
         var moved = 0
@@ -91,8 +92,5 @@ enum HLSDownloaderError: LocalizedError {
 
 /// m3u8 → 分片并发下载 → AES-128 解密 → 顺序合并。
 ///
-/// 三件事保证「取消」和「续传」都能工作：
-/// 1. 全流程只靠 `Task.checkCancellation()` 与 URLSession 的 async API 响应取消，
-///    调用方只要取消外层 `Task` 就能中止（不需要额外的 isCancelled 闭包）；
-/// 2. 每个分片先写 `<name>.tmp` 再原子改名，因此「分片文件存在」等价于「该分片已完整下载」；
-/// 3. 分片目录里存一份清单签名，签名变化（换清晰度、换集、密钥变化）就整体作废重来。
+/// 取消同时撤回 run 的写盘权限；分片先验证再原子落盘。
+/// 没有逐资源的不可变版本证明时，跨 run 清空缓存并重新抓取，不复用旧分片。

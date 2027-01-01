@@ -12,22 +12,38 @@ final class SilentAudioKeepAlive: KeepAliveStrategy {
     let name = L("静音音频")
     private(set) var isActive = false
     var onInterruption: (() -> Void)?
+    var onSuspension: (() -> Void)?
+    private var isInterrupted = false
 
     private var player: AVAudioPlayer?
     private var observer: NSObjectProtocol?
     private var healthTask: Task<Void, Never>?
+    private var ownsAudioSession = false
+    private var generation = 0
+    var isWaitingForInterruptionEnd: Bool { isActive && isInterrupted }
 
     /// 健康检查间隔。锁屏后如果播放器被系统 / 路由变化停掉，
     /// 只要 App 还有执行时间就重建播放器。
     private static let healthInterval: Duration = .seconds(5)
 
     func start() throws {
+        stop()
+        do { try startPlayback() }
+        catch {
+            stop()
+            throw error
+        }
+    }
+
+    private func startPlayback() throws {
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playback, mode: .default, options: [])
 
         let player = try makePlayer()
         self.player = player
         isActive = true
+        isInterrupted = false
+        let attempt = generation
 
         observer = NotificationCenter.default.addObserver(
             forName: AVAudioSession.interruptionNotification,
@@ -36,9 +52,15 @@ final class SilentAudioKeepAlive: KeepAliveStrategy {
         ) { [weak self] notification in
             let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
             Task { @MainActor in
+                guard let self, self.isActive, self.generation == attempt else { return }
                 LogStore.shared.info("[keepalive.audio] interruption · type=\(raw.map { String($0) } ?? "unknown")")
-                guard raw == AVAudioSession.InterruptionType.ended.rawValue else { return }
-                self?.onInterruption?()
+                if raw == AVAudioSession.InterruptionType.began.rawValue {
+                    self.isInterrupted = true
+                    self.onSuspension?()
+                } else if raw == AVAudioSession.InterruptionType.ended.rawValue {
+                    self.isInterrupted = false
+                    self.onInterruption?()
+                }
             }
         }
 
@@ -47,9 +69,12 @@ final class SilentAudioKeepAlive: KeepAliveStrategy {
     }
 
     /// 播放器是否真的还在播（回前台时用来判断保活是否掉了）。
-    var isLive: Bool { player?.isPlaying ?? false }
+    var isLive: Bool { !isInterrupted && player?.isPlaying == true }
 
     func stop() {
+        let ownedSession = ownsAudioSession
+        ownsAudioSession = false
+        generation &+= 1
         if isActive { LogStore.shared.info("[keepalive.audio] stopped") }
         healthTask?.cancel()
         healthTask = nil
@@ -60,12 +85,16 @@ final class SilentAudioKeepAlive: KeepAliveStrategy {
         }
         observer = nil
         isActive = false
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        isInterrupted = false
+        if ownedSession {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
     }
 
     private func makePlayer() throws -> AVAudioPlayer {
         let session = AVAudioSession.sharedInstance()
         try session.setActive(true)
+        ownsAudioSession = true
 
         // 不用全零数据，也不把 player.volume 设为 0：系统可能把
         // 「没有实际音频输出」的播放器当作未播放，锁屏一段时间后挂起 App。
@@ -87,6 +116,7 @@ final class SilentAudioKeepAlive: KeepAliveStrategy {
             while !Task.isCancelled {
                 try? await Task.sleep(for: Self.healthInterval)
                 guard let self, self.isActive, !Task.isCancelled else { return }
+                guard !self.isInterrupted else { continue }
                 guard self.player?.isPlaying != true else { continue }
 
                 LogStore.shared.warning("[keepalive.audio] playback stopped; restarting")

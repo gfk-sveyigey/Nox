@@ -23,13 +23,13 @@ struct LicensesView: View {
                 creditRow(
                     name: "GlobalRefresh-PiP",
                     author: "Yoroin",
-                    detail: L("后台保活与画中画共存保护参考实现"),
+                    detail: L("历史后台与画中画方案参考"),
                     urlString: "https://github.com/Yoroin/GlobalRefresh-PiP"
                 )
             } header: {
                 Text(L("来源与致谢"))
             } footer: {
-                Text(L("本项目在其基础上实现后台保活与画中画共存保护，保留原作者的署名与项目地址；本项目与上述项目无隶属关系。"))
+                Text(L("上述项目用于历史方案参考，保留原作者署名与项目地址。当前画中画使用公开系统接口；窗口、控件和与其他 App 的切换由 iOS 决定，不保证跨 App 共存。本项目与上述项目无隶属关系。"))
             }
 
             Section {

@@ -7,6 +7,7 @@ import NoxCore
 final class AuxiliaryPictureInPicture: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
     private var webView: WKWebView?
     private var startupTask: Task<Void, Never>?
+    private var deadlineTask: Task<Void, Never>?
     private var onStarted: ((Bool) -> Void)?
     private var closesAfterStarting = false
 
@@ -33,9 +34,9 @@ final class AuxiliaryPictureInPicture: NSObject, WKNavigationDelegate, WKScriptM
         // Keep the media element in an attached, laid-out view beneath the app UI.
         window.insertSubview(view, at: 0)
         webView = view
-        LogStore.shared.info("[islandRefresh.pip] 自动启动 · video=160x1 closeAfterStarting=\(closeAfterStarting)")
+        LogStore.shared.info("[islandRefresh.pip] 自动启动请求 · video=320x180 closeAfterStarting=\(closeAfterStarting)")
         view.loadHTMLString(AuxiliaryPiPPage.html, baseURL: nil)
-        startupTask = Task { [weak self] in
+        deadlineTask = Task { [weak self] in
             do { try await Task.sleep(nanoseconds: 12_000_000_000) }
             catch { return }
             guard let self, self.onStarted != nil else { return }
@@ -46,16 +47,16 @@ final class AuxiliaryPictureInPicture: NSObject, WKNavigationDelegate, WKScriptM
     func stop() {
         startupTask?.cancel()
         startupTask = nil
+        deadlineTask?.cancel()
+        deadlineTask = nil
         onStarted = nil
         guard let view = webView else { return }
         webView = nil
         view.navigationDelegate = nil
         view.configuration.userContentController.removeScriptMessageHandler(forName: "islandPiP")
-        view.evaluateJavaScript("window.dispose && window.dispose();") { _, _ in
-            view.closeAllMediaPresentations {
-                view.removeFromSuperview()
-            }
-        }
+        view.evaluateJavaScript("window.dispose && window.dispose();", completionHandler: nil)
+        view.closeAllMediaPresentations(completionHandler: {})
+        view.removeFromSuperview()
     }
 
     private func fail(_ reason: String) {
@@ -67,7 +68,7 @@ final class AuxiliaryPictureInPicture: NSObject, WKNavigationDelegate, WKScriptM
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard webView === self.webView else { return }
-        webView.evaluateJavaScript("window.configurePiP(160, 1, \(closesAfterStarting ? 0 : -1)); true;") { [weak self, weak webView] _, error in
+        webView.evaluateJavaScript("window.configurePiP(320, 180, \(closesAfterStarting ? 0 : -1)); true;") { [weak self, weak webView] _, error in
             Task { @MainActor in
                 guard let self, let webView, self.webView === webView else { return }
                 if let error {
@@ -120,6 +121,8 @@ final class AuxiliaryPictureInPicture: NSObject, WKNavigationDelegate, WKScriptM
         case "started":
             startupTask?.cancel()
             startupTask = nil
+            deadlineTask?.cancel()
+            deadlineTask = nil
             let completion = onStarted
             onStarted = nil
             // Leave the JS event handler before starting native PiP or tearing down WebKit.

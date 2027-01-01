@@ -5,11 +5,12 @@ import NoxCore
 
 /// iOS 26 的持续后台处理。
 ///
-/// 只有用户在前台发起下载时才能提交；提交后即使 App 进入后台，系统也会
-/// 继续给进程执行时间，并在系统界面里显示进度与取消入口。
-/// 对 HLS 分片编排、合并等“必须让 App 进程继续跑”的任务，比静音音频更正规。
+/// 用户在前台发起工作时提交；受理后仍须等待系统 handler 才算开始。
+/// 系统可延迟、拒绝或终止任务；真实运行期间上报进度与响应取消。
 @MainActor
 public enum ContinuedProcessingBridge {
+    /// Namespace only. Info.plist permits this prefix followed by ".*";
+    /// registration/submission use an exact, unique identifier per job.
     public static let identifier = "com.aholic.nox.continued-processing"
 
     public static var isSupported: Bool {
@@ -28,6 +29,21 @@ public enum ContinuedProcessingBridge {
             return ContinuedProcessingKeepAlive.shared.isLive
         }
         return false
+    }
+
+    static var isRunning: Bool {
+        if #available(iOS 26.0, *) { return ContinuedProcessingKeepAlive.shared.isRunning }
+        return false
+    }
+
+    static var onStarted: (() -> Void)? {
+        get {
+            if #available(iOS 26.0, *) { return ContinuedProcessingKeepAlive.shared.onStarted }
+            return nil
+        }
+        set {
+            if #available(iOS 26.0, *) { ContinuedProcessingKeepAlive.shared.onStarted = newValue }
+        }
     }
 
     static var onInterruption: (() -> Void)? {
@@ -70,9 +86,11 @@ private final class ContinuedProcessingKeepAlive {
     static let shared = ContinuedProcessingKeepAlive()
 
     var onInterruption: (() -> Void)?
+    var onStarted: (() -> Void)?
 
     private(set) var isLive = false
-    private var didRegister = false
+    var isRunning: Bool { task != nil && isLive }
+    private var requestIdentifier: String?
     private var task: BGContinuedProcessingTask?
     private var heartbeat: Task<Void, Never>?
     private var startWatchdog: Task<Void, Never>?
@@ -83,9 +101,10 @@ private final class ContinuedProcessingKeepAlive {
     private init() {}
 
     func registerIfNeeded() {
-        guard !didRegister else { return }
-        didRegister = BGTaskScheduler.shared.register(
-            forTaskWithIdentifier: ContinuedProcessingBridge.identifier,
+        guard requestIdentifier == nil else { return }
+        let identifier = ContinuedProcessingBridge.identifier + "." + UUID().uuidString
+        let registered = BGTaskScheduler.shared.register(
+            forTaskWithIdentifier: identifier,
             using: nil
         ) { [weak self] backgroundTask in
             guard let self,
@@ -94,23 +113,26 @@ private final class ContinuedProcessingKeepAlive {
                 return
             }
             Task { @MainActor in
-                self.handle(task)
+                self.handle(task, identifier: identifier)
             }
         }
+        if registered { requestIdentifier = identifier }
+        else { LogStore.shared.warning("[keepalive.continued] registration rejected · \(identifier)") }
     }
 
     func start() throws {
         registerIfNeeded()
         guard isLive == false else { return }
-        guard didRegister else {
+        guard let identifier = requestIdentifier else {
             throw KeepAliveError.unavailable(L("持续处理"))
         }
         guard UIApplication.shared.applicationState == .active else {
             throw KeepAliveError.unavailable(L("持续处理"))
         }
+        progressFraction = 0
 
         let request = BGContinuedProcessingTaskRequest(
-            identifier: ContinuedProcessingBridge.identifier,
+            identifier: identifier,
             title: L("正在下载"),
             subtitle: L("后台继续处理下载任务")
         )
@@ -123,15 +145,19 @@ private final class ContinuedProcessingKeepAlive {
             startWatchdog?.cancel()
             startWatchdog = Task { @MainActor [weak self] in
                 try? await Task.sleep(for: Self.startTimeout)
-                guard let self, !Task.isCancelled, self.isLive, self.task == nil else { return }
+                guard let self, !Task.isCancelled, self.isLive, self.task == nil,
+                      self.requestIdentifier == identifier else { return }
                 LogStore.shared.warning("[keepalive.continued] start timeout · task=not-started")
                 self.isLive = false
                 BGTaskScheduler.shared.cancel(
-                    taskRequestWithIdentifier: ContinuedProcessingBridge.identifier
+                    taskRequestWithIdentifier: identifier
                 )
+                self.requestIdentifier = nil
                 self.onInterruption?()
             }
         } catch {
+            BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: identifier)
+            requestIdentifier = nil
             throw KeepAliveError.unavailable(
                 String(format: L("持续处理提交失败：%@"), error.localizedDescription)
             )
@@ -140,6 +166,8 @@ private final class ContinuedProcessingKeepAlive {
 
     func stop() {
         guard isLive || task != nil else { return }
+        let identifier = requestIdentifier
+        requestIdentifier = nil
         let wasRunning = task != nil
         isLive = false
         startWatchdog?.cancel()
@@ -150,16 +178,16 @@ private final class ContinuedProcessingKeepAlive {
         if let task {
             task.setTaskCompleted(success: true)
             self.task = nil
-        } else {
+        } else if let identifier {
             BGTaskScheduler.shared.cancel(
-                taskRequestWithIdentifier: ContinuedProcessingBridge.identifier
+                taskRequestWithIdentifier: identifier
             )
         }
         LogStore.shared.info("[keepalive.continued] stopped · task=\(wasRunning ? "running" : "not-started")")
     }
 
     func updateProgress(_ fraction: Double) {
-        progressFraction = min(max(fraction, 0), 1)
+        progressFraction = fraction.isFinite ? min(max(fraction, 0), 1) : 0
         guard let task else { return }
         task.progress.completedUnitCount = progressUnits
         task.updateTitle(
@@ -172,8 +200,10 @@ private final class ContinuedProcessingKeepAlive {
         Int64((progressFraction * 1000).rounded())
     }
 
-    private func handle(_ task: BGContinuedProcessingTask) {
-        guard isLive else {
+    private func handle(_ task: BGContinuedProcessingTask, identifier: String) {
+        if self.task === task { return }
+        guard isLive, self.task == nil, requestIdentifier == identifier,
+              task.identifier == identifier else {
             task.setTaskCompleted(success: false)
             return
         }
@@ -183,27 +213,23 @@ private final class ContinuedProcessingKeepAlive {
         startWatchdog = nil
         task.progress.totalUnitCount = 1000
         task.progress.completedUnitCount = progressUnits
-        task.expirationHandler = { [weak self] in
+        task.expirationHandler = { [weak self, weak task] in
             Task { @MainActor in
-                self?.expire()
+                guard let self, let task, self.task === task else { return }
+                self.expire()
             }
         }
 
         heartbeat?.cancel()
         heartbeat = Task { @MainActor [weak self, weak task] in
-            while self?.isLive == true, !Task.isCancelled {
-                if let task {
-                    task.progress.completedUnitCount = self?.progressUnits ?? 0
-                }
+            while !Task.isCancelled {
+                guard let self, let task, self.isLive, self.task === task else { return }
+                task.progress.completedUnitCount = self.progressUnits
                 try? await Task.sleep(for: .seconds(1))
             }
-
-            guard let self, self.isLive else { return }
-            task?.setTaskCompleted(success: true)
-            self.task = nil
-            self.isLive = false
         }
         LogStore.shared.info("[keepalive.continued] started · task=running")
+        onStarted?()
     }
 
     private func expire() {
@@ -215,6 +241,7 @@ private final class ContinuedProcessingKeepAlive {
         heartbeat = nil
         task?.setTaskCompleted(success: false)
         task = nil
+        requestIdentifier = nil
         LogStore.shared.warning("[keepalive.continued] expired · task=interrupted")
         onInterruption?()
     }

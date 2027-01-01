@@ -21,5 +21,27 @@ let package = Package(
         .target(name: "NoxDownload",  dependencies: ["NoxCore", "NoxKeepAlive"]),
         .target(name: "NoxState",     dependencies: ["NoxCore"]),
         .target(name: "NoxBrowser",   dependencies: ["NoxCore", "NoxParsing"]),
+        .testTarget(
+            name: "NoxQualityRegressionTests",
+            dependencies: ["NoxCore", "NoxDownload", "NoxState", "NoxParsing"],
+            path: "Tests/NoxQualityRegressionTests"
+        ),
+        .testTarget(
+            name: "NoxDownloadRegressionTests",
+            dependencies: ["NoxCore", "NoxDownload", "NoxState"],
+            path: "Tests/NoxDownloadRegressionTests"
+        ),
+        .testTarget(
+            name: "NoxBrowserRegressionTests",
+            dependencies: ["NoxCore", "NoxParsing", "NoxBrowser"],
+            path: "Tests/NoxBrowserRegressionTests"
+        ),
+        .testTarget(
+            name: "NoxPlatformRegressionTests",
+            dependencies: ["NoxActivity", "NoxKeepAlive"],
+            path: "Tests/NoxPlatformRegressionTests",
+            // The Xcode target adds the actual app URL/coordinator sources.
+            exclude: ["IncomingURLRoutingTests.swift"]
+        ),
     ]
 )

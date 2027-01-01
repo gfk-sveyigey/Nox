@@ -65,11 +65,12 @@ extension DownloadManager {
         clearTransferStats(for: id)
         store.updateDownload(record)
 
-        LogStore.shared.error("failed \(record.displayFilename): \(message)")
+        if systemServicesEnabled { LogStore.shared.error("failed \(record.displayFilename): \(message)") }
     }
 
     /// 记录一次任务结束（完成或保存失败）。
     func logCompletion(_ record: DownloadRecord) {
+        guard systemServicesEnabled else { return }
         if record.status == .finished {
             LogStore.shared.info("finished \(record.displayFilename) · \(TransferStats.formattedSize(record.receivedBytes ?? 0))")
 

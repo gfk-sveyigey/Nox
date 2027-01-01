@@ -72,11 +72,14 @@ final class YouTubeParser: VideoSiteParser {
         var fromSources: [VideoVariant] = []
 
         for source in PlayerSource.allCases {
+            try await page.validate()
             guard let response = await Self.playerResponse(from: source, videoID: videoID, page: page) else {
+                try await page.validate()
                 LogStore.shared.info("youtube source \(source): no data")
                 continue
             }
 
+            try await page.validate()
             // 被风控 / 需要登录 / 不可播放：换下一个来源再试。
             if let reason = Self.blockingReason(response) {
                 blockedReason = blockedReason ?? reason
@@ -90,6 +93,7 @@ final class YouTubeParser: VideoSiteParser {
                 if !triedDecipher {
                     triedDecipher = true
                     if let upgraded = await Self.responseAddingDecipheredURLs(response, page: page) {
+                        try await page.validate()
                         let variants = Self.variants(from: upgraded)
                         if !variants.isEmpty {
                             LogStore.shared.info("youtube deciphered \(variants.count) variant(s) via \(source) for \(videoID)")
@@ -112,7 +116,9 @@ final class YouTubeParser: VideoSiteParser {
         }
 
         // 页面播放时抓到的已签名直链：不用解密、也不用 PO token，是最稳的一条。
+        try await page.validate()
         let captured = await Self.capturedVariants(page: page)
+        try await page.validate()
 
         let merged = Self.merged(fromSources, captured)
         if !merged.isEmpty {

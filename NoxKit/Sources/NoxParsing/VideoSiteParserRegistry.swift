@@ -13,6 +13,7 @@ public final class VideoSiteParserRegistry: ObservableObject {
     public static var all: [VideoSiteParser] { shared.parsers }
 
     private static let orderKey = "Nox.siteOrder"
+    private let persistence: UserDefaults?
 
     /// 顺序即匹配优先级：越靠前越先命中。
     @Published public private(set) var parsers: [VideoSiteParser]
@@ -21,8 +22,13 @@ public final class VideoSiteParserRegistry: ObservableObject {
     @Published public private(set) var revision = 0
 
     private init() {
+        persistence = .standard
         parsers = Self.makeParsers()
     }
+
+    /// Isolated registries allow deterministic lifecycle tests without touching preferences.
+    init(parsers: [VideoSiteParser]) { self.parsers = parsers; self.persistence = nil }
+
 
     /// 重新扫描包内与用户导入的插件。导入 / 删除插件后调用。
     public func reload() {
@@ -55,7 +61,7 @@ public final class VideoSiteParserRegistry: ObservableObject {
     }
 
     public func restoreDefaultOrder() {
-        UserDefaults.standard.removeObject(forKey: Self.orderKey)
+        persistence?.removeObject(forKey: Self.orderKey)
         reload()
     }
 
@@ -115,13 +121,13 @@ public final class VideoSiteParserRegistry: ObservableObject {
         return result
     }
 
-    private func setParsers(_ next: [VideoSiteParser]) {
+    func setParsers(_ next: [VideoSiteParser]) {
         parsers = next
         revision &+= 1
     }
 
     private func persistOrder() {
-        UserDefaults.standard.set(
+        persistence?.set(
             parsers.map { $0.identifier },
             forKey: Self.orderKey
         )

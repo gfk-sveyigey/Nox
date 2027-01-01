@@ -1,5 +1,4 @@
 import Foundation
-import CommonCrypto
 import NoxCore
 
 
@@ -29,114 +28,102 @@ struct HLSPlaylist {
     var keyIV: Data?
     var totalDuration: Double = 0
 
-    static func parse(_ text: String, baseURL: URL) -> HLSPlaylist {
+    static func parse(_ text: String, baseURL: URL) throws -> HLSPlaylist {
+        let lines = text.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        guard lines.first(where: { !$0.isEmpty }) == "#EXTM3U" else { throw DownloadRequestError.invalidMedia }
         var result = HLSPlaylist()
-        let lines = text.components(separatedBy: .newlines)
-
-        var pendingDuration: Double = 0
-        var mediaSequence = 0
-        var relativeIndex = 0
-        var hasEndList = false
-        var index = 0
-
-        while index < lines.count {
-            let raw = lines[index].trimmingCharacters(in: .whitespaces)
-            index += 1
-
-            guard !raw.isEmpty else { continue }
-
+        var pendingVariant: (Int, String?)?
+        var duration: Double?
+        var sequence = 0
+        var hasEnd = false
+        var keyDefinition: String?
+        var mapDefinition: String?
+        let safeTags = ["#EXTM3U", "#EXT-X-VERSION:", "#EXT-X-TARGETDURATION:", "#EXT-X-PLAYLIST-TYPE:",
+                        "#EXT-X-INDEPENDENT-SEGMENTS", "#EXT-X-PROGRAM-DATE-TIME:", "#EXT-X-ALLOW-CACHE:", "#EXT-X-BITRATE:"]
+        func url(_ value: String) throws -> URL {
+            guard let resolved = URL(string: value, relativeTo: baseURL)?.absoluteURL,
+                  DownloadRequestContext.origin(of: resolved) != nil else { throw DownloadRequestError.invalidURL }
+            return resolved
+        }
+        for raw in lines where !raw.isEmpty {
+            if hasEnd {
+                if raw.hasPrefix("#"), !raw.hasPrefix("#EXT") { continue }
+                throw DownloadRequestError.unsupportedManifest("data after ENDLIST")
+            }
             if raw.hasPrefix("#EXT-X-STREAM-INF:") {
-                result.isMaster = true
-
+                guard pendingVariant == nil, result.segments.isEmpty, duration == nil, keyDefinition == nil, mapDefinition == nil else { throw ParserError.invalidManifest }
+                for name in ["AUDIO", "VIDEO", "SUBTITLES"] where attribute(name, in: String(raw.dropFirst(18))) != nil {
+                    throw DownloadRequestError.unsupportedManifest("external rendition " + name)
+                }
                 let info = String(raw.dropFirst("#EXT-X-STREAM-INF:".count))
-                let bandwidth = attribute("BANDWIDTH", in: info).flatMap(Int.init) ?? 0
-                let resolution = attribute("RESOLUTION", in: info)
-
-                // URI 在紧随其后的第一条非注释行
-                while index < lines.count {
-                    let candidate = lines[index].trimmingCharacters(in: .whitespaces)
-                    index += 1
-
-                    guard !candidate.isEmpty else { continue }
-                    if candidate.hasPrefix("#") { continue }
-
-                    if let url = URL(string: candidate, relativeTo: baseURL)?.absoluteURL {
-                        result.variants.append(
-                            Variant(url: url, bandwidth: bandwidth, resolution: resolution)
-                        )
-                    }
-                    break
-                }
-                continue
-            }
-
-            if raw.hasPrefix("#EXT-X-KEY:") {
+                guard let bandwidth = attribute("BANDWIDTH", in: info).flatMap(Int.init), bandwidth > 0 else { throw ParserError.invalidManifest }
+                pendingVariant = (bandwidth, attribute("RESOLUTION", in: info)); result.isMaster = true
+            } else if raw.hasPrefix("#EXT-X-KEY:") {
+                guard result.segments.isEmpty, !result.isMaster else { throw DownloadRequestError.unsupportedManifest("key rotation or mixed encryption") }
                 let info = String(raw.dropFirst("#EXT-X-KEY:".count))
-                let method = attribute("METHOD", in: info)?.uppercased() ?? "NONE"
-
-                if method == "NONE" {
-                    result.isEncrypted = false
-                    result.keyMethod = nil
-                    result.keyURL = nil
-                    result.keyIV = nil
-                } else {
-                    result.isEncrypted = true
-                    result.keyMethod = method
-
-                    if let uri = attribute("URI", in: info),
-                       let url = URL(string: uri, relativeTo: baseURL)?.absoluteURL {
-                        result.keyURL = url
+                guard keyDefinition == nil || keyDefinition == info else { throw DownloadRequestError.unsupportedManifest("key rotation") }
+                keyDefinition = info
+                let method = attribute("METHOD", in: info)?.uppercased() ?? ""
+                guard method == "NONE" || method == "AES-128" else { throw HLSDownloaderError.unsupportedEncryption(method) }
+                guard attribute("KEYFORMAT", in: info).map({ $0 == "identity" }) ?? true else {
+                    throw DownloadRequestError.unsupportedManifest("KEYFORMAT")
+                }
+                guard attribute("KEYFORMATVERSIONS", in: info).map({ $0 == "1" }) ?? true else {
+                    throw DownloadRequestError.unsupportedManifest("KEYFORMATVERSIONS")
+                }
+                if method == "NONE", attribute("URI", in: info) != nil || attribute("IV", in: info) != nil {
+                    throw ParserError.invalidManifest
+                }
+                if method == "AES-128" {
+                    guard let uri = attribute("URI", in: info) else { throw ParserError.invalidManifest }
+                    result.keyURL = try url(uri); result.isEncrypted = true; result.keyMethod = method
+                    if let rawIV = attribute("IV", in: info) {
+                        guard let iv = hexToData(rawIV), iv.count == 16 else { throw ParserError.invalidManifest }
+                        result.keyIV = iv
                     }
-
-                    result.keyIV = attribute("IV", in: info).flatMap(hexToData)
                 }
-                continue
-            }
-
-            if raw.hasPrefix("#EXT-X-MAP:") {
+            } else if raw.hasPrefix("#EXT-X-MAP:") {
                 let info = String(raw.dropFirst("#EXT-X-MAP:".count))
-
-                if let uri = attribute("URI", in: info),
-                   let url = URL(string: uri, relativeTo: baseURL)?.absoluteURL {
-                    result.initSegmentURL = url
+                guard !result.isMaster, result.segments.isEmpty, mapDefinition == nil || mapDefinition == info,
+                      attribute("BYTERANGE", in: info) == nil, let uri = attribute("URI", in: info) else {
+                    throw DownloadRequestError.unsupportedManifest("MAP rotation or range")
                 }
-                continue
-            }
-
-            if raw.hasPrefix("#EXT-X-MEDIA-SEQUENCE:") {
-                let value = String(raw.dropFirst("#EXT-X-MEDIA-SEQUENCE:".count))
-                mediaSequence = Int(value.trimmingCharacters(in: .whitespaces)) ?? 0
-                relativeIndex = 0
-                continue
-            }
-
-            if raw.hasPrefix("#EXTINF:") {
-                let value = String(raw.dropFirst("#EXTINF:".count))
-                let number = value.split(separator: ",").first.map(String.init) ?? value
-                pendingDuration = Double(number.trimmingCharacters(in: .whitespaces)) ?? 0
-                continue
-            }
-
-            if raw.hasPrefix("#EXT-X-ENDLIST") {
-                hasEndList = true
-                continue
-            }
-
-            if raw.hasPrefix("#") { continue }
-
-            // 真正的分片 URI
-            if let url = URL(string: raw, relativeTo: baseURL)?.absoluteURL {
-                result.segments.append(Segment(url: url, sequence: mediaSequence + relativeIndex))
-                relativeIndex += 1
-                result.totalDuration += pendingDuration
-                pendingDuration = 0
+                mapDefinition = info; result.initSegmentURL = try url(uri)
+            } else if raw.hasPrefix("#EXT-X-MEDIA-SEQUENCE:") {
+                guard !result.isMaster, result.segments.isEmpty, let parsed = Int(raw.dropFirst("#EXT-X-MEDIA-SEQUENCE:".count)), parsed >= 0 else { throw ParserError.invalidManifest }
+                sequence = parsed
+            } else if raw.hasPrefix("#EXTINF:") {
+                guard duration == nil, !result.isMaster,
+                      let value = Double(raw.dropFirst(8).split(separator: ",").first ?? ""), value.isFinite, value > 0 else {
+                    throw ParserError.invalidManifest
+                }
+                duration = value
+            } else if raw == "#EXT-X-ENDLIST" {
+                guard !result.isMaster, pendingVariant == nil, duration == nil else { throw ParserError.invalidManifest }
+                hasEnd = true
+            } else if raw.hasPrefix("#EXT-X-") && !safeTags.contains(where: raw.hasPrefix) {
+                // No silently ignored BYTERANGE, alternate audio, discontinuity, GAP, LL-HLS or future tag.
+                throw DownloadRequestError.unsupportedManifest(String(raw.split(separator: ":").first ?? "tag"))
+            } else if raw.hasPrefix("#") { continue }
+            else if let variant = pendingVariant {
+                result.variants.append(Variant(url: try url(raw), bandwidth: variant.0, resolution: variant.1)); pendingVariant = nil
+            } else {
+                guard let value = duration, !result.isMaster, sequence < Int.max else { throw ParserError.invalidManifest }
+                result.segments.append(Segment(url: try url(raw), sequence: sequence))
+                result.totalDuration += value; sequence += 1; duration = nil
             }
         }
-
-        if !result.isMaster {
-            result.isLive = !hasEndList && !result.segments.isEmpty
+        guard pendingVariant == nil, duration == nil else { throw ParserError.invalidManifest }
+        if result.isMaster {
+            guard !result.variants.isEmpty else { throw ParserError.invalidManifest }
+        } else {
+            guard !result.segments.isEmpty else { throw ParserError.noVideoVariants }
+            result.isLive = !hasEnd
+            guard !result.isLive else { throw HLSDownloaderError.liveStreamUnsupported }
+            if result.isEncrypted && result.initSegmentURL != nil {
+                throw DownloadRequestError.unsupportedManifest("encrypted fMP4 initialization")
+            }
         }
-
         return result
     }
 

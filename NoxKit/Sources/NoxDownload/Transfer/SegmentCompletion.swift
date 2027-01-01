@@ -1,292 +1,172 @@
-import Combine
 import Foundation
-import UIKit
-import WebKit
 import NoxCore
-import NoxKeepAlive
-
-// MARK: - URLSession 回调
 
 extension DownloadManager {
-    // MARK: - URLSessionDownloadDelegate
-
-    public nonisolated func urlSession(
-        _ session: URLSession,
-        downloadTask: URLSessionDownloadTask,
-        didFinishDownloadingTo location: URL
-    ) {
-        // HLS 分片先持久化原始响应。进程重启后没有 continuation 时，
-        // HLSDownloader 会按任务 / 分片编号取回它并完成解密、落盘。
-        if downloadTask.taskDescription?.hasPrefix("hls:") == true {
-            handleHLSSegment(task: downloadTask, location: location)
-            return
-        }
-
-        guard
-            let idString = downloadTask.taskDescription,
-            let recordID = UUID(uuidString: idString)
-        else {
-            return
-        }
-
-        let identifier = downloadTask.taskIdentifier
-
-        // 服务器用 4xx/5xx 响应时，URLSession 仍会把响应体落成临时文件。
-        // 不检查状态码就会把错误页当成视频存下来 —— 表现就是「任务成功但文件不对」。
-        if let http = downloadTask.response as? HTTPURLResponse, http.statusCode >= 400 {
-            let statusCode = http.statusCode
+    public nonisolated func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                                        didFinishDownloadingTo location: URL) {
+        let key = DownloadTaskKey(session: session, task: downloadTask)
+        guard let entry = callbackRegistry.lookup(key, description: downloadTask.taskDescription) else { return }
+        callbackRegistry.beginWork()
+        guard let response = downloadTask.response as? HTTPURLResponse else {
             Task { @MainActor in
-                guard let context = self.contexts[identifier] else { return }
-                self.abort(
-                    id: context.recordID,
-                    token: context.runToken,
-                    message: String(format: L("服务器返回错误：HTTP %d"), statusCode)
-                )
+                defer { self.callbackRegistry.endWork() }
+                self.failResponse(key: key, identity: entry.identity, error: DownloadRequestError.invalidResponse)
             }
             return
         }
-
-        // URLSession 的临时文件必须在本回调内消费掉，
-        // 所以这里同步搬到 Staging，再回主线程追加到分片文件。
-        let stagingDirectory = DownloadStorage.stagingDirectory(for: recordID)
-        let stagingURL = stagingDirectory
-            .appendingPathComponent("staging-\(identifier).part")
-
+        let stage = fileLocations.stagingDirectory(for: entry.identity.recordID)
+            .appendingPathComponent("response-\(entry.identity.runToken)-\(entry.identity.nonce).part")
         do {
-            try FileManager.default.createDirectory(
-                at: stagingDirectory,
-                withIntermediateDirectories: true
-            )
-
-            try? FileManager.default.removeItem(at: stagingURL)
-            try FileManager.default.copyItem(at: location, to: stagingURL)
+            try entry.gate.access {
+                try FileManager.default.createDirectory(at: stage.deletingLastPathComponent(), withIntermediateDirectories: true)
+            }
+            guard DownloadStorage.append(location, to: stage, runGuard: entry.gate) else { throw DownloadRequestError.invalidResponse }
+            Task { @MainActor in
+                defer { self.callbackRegistry.endWork() }
+                await self.completeResponse(key: key, identity: entry.identity, stage: stage, response: response)
+            }
         } catch {
             Task { @MainActor in
-                guard let context = self.contexts[identifier] else { return }
-                self.abort(
-                    id: context.recordID,
-                    token: context.runToken,
-                    message: error.localizedDescription
-                )
+                defer { self.callbackRegistry.endWork() }
+                self.failResponse(key: key, identity: entry.identity, error: error)
             }
-            return
-        }
-
-        Task { @MainActor in
-            await self.completeSegment(
-                taskIdentifier: identifier,
-                stagingURL: stagingURL,
-                recordID: recordID
-            )
         }
     }
 
-    /// 后台会话 / 前台会话在传输过程中都会回调这里。
-    ///
-    /// 只依赖 1 秒定时器的话，App 在锁屏后被系统短暂唤醒时可能来不及跑一次
-    /// 定时器；这里顺手触发限频刷新，让下载记录、大小和 Live Activity 跟上。
-    public nonisolated func urlSession(
-        _ session: URLSession,
-        downloadTask: URLSessionDownloadTask,
-        didWriteData bytesWritten: Int64,
-        totalBytesWritten: Int64,
-        totalBytesExpectedToWrite: Int64
-    ) {
-        guard downloadTask.taskDescription != nil else { return }
+    func completeResponse(key: DownloadTaskKey, identity: DownloadTaskIdentity, stage: URL, response: HTTPURLResponse) async {
+        guard isCurrentRun(identity.recordID, token: identity.runToken), let gate = runGuards[identity.recordID] else { return }
+        defer { try? gate.access { try? FileManager.default.removeItem(at: stage) } }
+        if let context = hlsSegmentContexts.removeValue(forKey: key) {
+            callbackRegistry.remove(key)
+            guard context.identity == identity else { context.continuation.resume(throwing: CancellationError()); return }
+            do {
+                let size = DownloadStorage.fileSize(at: stage)
+                guard response.statusCode == 200, size > 0, size <= 64 * 1024 * 1024,
+                      !(response.mimeType ?? "").lowercased().contains("html"),
+                      !(response.mimeType ?? "").lowercased().contains("json") else { throw DownloadRequestError.invalidMedia }
+                if response.expectedContentLength >= 0, size != response.expectedContentLength { throw DownloadRequestError.invalidResponse }
+                let data = try gate.access { try Data(contentsOf: stage) }
+                let ticket = DownloadWorkTicket(registry: callbackRegistry)
+                ticket.begin()
+                context.continuation.resume(returning: HLSLoadedSegment(data: data, ticket: ticket))
+            } catch { context.continuation.resume(throwing: error) }
+            return
+        }
+        guard let context = contexts.removeValue(forKey: key), context.identity == identity,
+              let record = store.downloads.first(where: { $0.id == identity.recordID }) else { return }
+        callbackRegistry.remove(key)
+        do {
+            try DownloadResponseValidation.validate(response, bytes: DownloadStorage.fileSize(at: stage), identity: context.resource,
+                range: context.range, allowsHTML: record.metadata?.isWebpageDownload == true || record.metadata?.allowsHTMLResponse == true)
+            // A ranged response is only accepted after its exact representation/interval was checked.
+            let appended = await Task.detached(priority: .utility) {
+                DownloadStorage.append(stage, to: context.partURL, runGuard: gate)
+            }.value
+            guard isCurrentRun(identity.recordID, token: identity.runToken) else { return }
+            guard appended else { throw DownloadRequestError.invalidResponse }
+            if let segments = plannedSegments[identity.recordID], context.segmentIndex < segments.count {
+                let planned = segments[context.segmentIndex]
+                if planned.length > 0, DownloadStorage.fileSize(at: context.partURL) != planned.length {
+                    throw DownloadRequestError.invalidRange
+                }
+            }
+            inFlightSegments[identity.recordID] = max(0, (inFlightSegments[identity.recordID] ?? 1) - 1)
+            completedSegments[identity.recordID, default: []].insert(identity.segmentIndex)
+            publishProgressIfNeeded()
+            pumpSegments(recordID: identity.recordID, token: identity.runToken)
+        } catch {
+            guard isCurrentRun(identity.recordID, token: identity.runToken) else { return }
+            // Bad/short partial bytes must never become a trusted checkpoint on retry.
+            try? gate.access { try? FileManager.default.removeItem(at: context.partURL) }
+            abort(id: identity.recordID, token: identity.runToken, message: error.localizedDescription)
+        }
+    }
+
+    func failResponse(key: DownloadTaskKey, identity: DownloadTaskIdentity, error: Error) {
+        guard isCurrentRun(identity.recordID, token: identity.runToken) else { return }
+        callbackRegistry.remove(key)
+        if let context = hlsSegmentContexts.removeValue(forKey: key) {
+            context.continuation.resume(throwing: error); return
+        }
+        guard contexts.removeValue(forKey: key)?.identity == identity else { return }
+        abort(id: identity.recordID, token: identity.runToken, message: downloadErrorMessage(for: error))
+    }
+
+    func finishIfComplete(recordID: UUID, token: UUID) async {
+        guard isCurrentRun(recordID, token: token), let segments = plannedSegments[recordID], !segments.isEmpty else { return }
+        let directory = DownloadStorage.partsDirectory(for: recordID)
+        guard segments.allSatisfy({ segment in
+            let size = DownloadStorage.fileSize(at: DownloadStorage.partURL(in: directory, index: segment.index))
+            return segment.length > 0 ? size == segment.length : (size > 0 && completedSegments[recordID]?.contains(segment.index) == true)
+        }) else {
+            abort(id: recordID, token: token, message: L("Download parts are missing or have an unexpected length."))
+            return
+        }
+        await assemble(recordID: recordID, token: token, segments: segments, partsDirectory: directory)
+    }
+
+    public nonisolated func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                                        didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
+        let key = DownloadTaskKey(session: session, task: downloadTask)
+        guard let entry = callbackRegistry.lookup(key, description: downloadTask.taskDescription) else { return }
+        if entry.identity.kind == "hls", totalBytesWritten > 64 * 1024 * 1024 { downloadTask.cancel() }
+        callbackRegistry.beginWork()
         Task { @MainActor in
+            defer { self.callbackRegistry.endWork() }
             self.publishProgressIfNeeded()
         }
     }
 
-    // MARK: - HLS 分片回调
-
-    private nonisolated func handleHLSSegment(
-        task: URLSessionDownloadTask,
-        location: URL
-    ) {
-        let identifier = task.taskIdentifier
-        guard let (recordID, segmentIndex, manifestSignature) = Self.hlsIdentity(
-            from: task.taskDescription
-        ) else {
-            return
-        }
-
-        if let http = task.response as? HTTPURLResponse,
-           !(200..<300).contains(http.statusCode) {
-            Task { @MainActor in
-                self.failHLSSegment(identifier: identifier, error: URLError(.badServerResponse))
-            }
-            return
-        }
-
-        let responseURL = DownloadStorage.hlsResponseURL(
-            recordID: recordID,
-            segmentIndex: segmentIndex,
-            manifestSignature: manifestSignature
-        )
-        let temporaryURL = responseURL.appendingPathExtension("tmp")
-
-        do {
-            try FileManager.default.createDirectory(
-                at: responseURL.deletingLastPathComponent(),
-                withIntermediateDirectories: true
-            )
-            try? FileManager.default.removeItem(at: temporaryURL)
-            try FileManager.default.copyItem(at: location, to: temporaryURL)
-            try? FileManager.default.removeItem(at: responseURL)
-            try FileManager.default.moveItem(at: temporaryURL, to: responseURL)
-
-            // App 被系统重启后，task 的后台回调仍然能把原始响应保存下来；
-            // 没有活着的 HLS 调度器时留给下一次队列恢复处理。
-            let data = try Data(contentsOf: responseURL)
-            Task { @MainActor in
-                self.completeHLSSegment(identifier: identifier, data: data)
-            }
-        } catch {
-            try? FileManager.default.removeItem(at: temporaryURL)
-            try? FileManager.default.removeItem(at: responseURL)
-            Task { @MainActor in
-                self.failHLSSegment(identifier: identifier, error: error)
-            }
-        }
-    }
-
-    private nonisolated static func hlsIdentity(from description: String?) -> (UUID, Int, String)? {
-        guard let description else { return nil }
-        let parts = description.split(separator: ":")
-        guard parts.count == 4,
-              parts[0] == "hls",
-              let recordID = UUID(uuidString: String(parts[1])),
-              let segmentIndex = Int(parts[2]),
-              parts[3].count == 64 else { return nil }
-        return (recordID, segmentIndex, String(parts[3]))
-    }
-
-    @MainActor
-    private func completeHLSSegment(identifier: Int, data: Data) {
-        guard let context = hlsSegmentContexts.removeValue(forKey: identifier) else { return }
-        context.continuation.resume(returning: data)
-    }
-
-    @MainActor
-    private func failHLSSegment(identifier: Int, error: Error) {
-        guard let context = hlsSegmentContexts.removeValue(forKey: identifier) else { return }
-        context.continuation.resume(throwing: error)
-    }
-
-    func completeSegment(
-        taskIdentifier: Int,
-        stagingURL: URL,
-        recordID: UUID
-    ) async {
-        guard let context = contexts.removeValue(forKey: taskIdentifier),
-              context.recordID == recordID else {
-            try? FileManager.default.removeItem(at: stagingURL)
-            return
-        }
-
-        let token = context.runToken
-
-        // 暂停 / 删除 / 重试后旧请求可能刚好落地；它不能再改新 run 的分片状态。
-        guard isCurrentRun(recordID, token: token) else {
-            try? FileManager.default.removeItem(at: stagingURL)
-            return
-        }
-
-        inFlightSegments[recordID] = max(0, (inFlightSegments[recordID] ?? 1) - 1)
-
-        let partURL = context.partURL
-        let segmentIndex = context.segmentIndex
-
-        // 大文件追加放到后台线程，避免阻塞主线程
-        let appended = await Task.detached(priority: .utility) {
-            DownloadStorage.append(stagingURL, to: partURL)
-        }.value
-
-        try? FileManager.default.removeItem(at: stagingURL)
-
-        // 追加是后台异步完成的，期间用户可能已经暂停 / 重试。
-        guard isCurrentRun(recordID, token: token) else { return }
-
-        guard appended else {
-            abort(id: recordID, token: token, message: L("写入分片文件失败"))
-            return
-        }
-
-        completedSegments[recordID, default: []].insert(segmentIndex)
-        publishProgressIfNeeded()
-
-        pumpSegments(recordID: recordID, token: token)
-    }
-
-    func finishIfComplete(recordID: UUID, token: UUID) async {
-        guard isCurrentRun(recordID, token: token) else { return }
-        guard let segments = plannedSegments[recordID], !segments.isEmpty else { return }
-
-        let partsDirectory = DownloadStorage.partsDirectory(for: recordID)
-        let completed = completedSegments[recordID] ?? []
-
-        let allDone = segments.allSatisfy { segment in
-            if completed.contains(segment.index) { return true }
-            guard segment.length > 0 else { return false }
-            return DownloadStorage.fileSize(
-                at: DownloadStorage.partURL(in: partsDirectory, index: segment.index)
-            ) >= segment.length
-        }
-
-        guard allDone else { return }
-
-        await assemble(
-            recordID: recordID,
-            token: token,
-            segments: segments,
-            partsDirectory: partsDirectory
-        )
-    }
-
-    public nonisolated func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        didCompleteWithError error: Error?
-    ) {
-        // 成功完成由 didFinishDownloadingTo 处理，这里只处理错误
+    public nonisolated func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard let error else { return }
-
-        let identifier = task.taskIdentifier
-        let sessionName = session.configuration.identifier ?? "default"
-        let nsError = error as NSError
-        let errorDomain = nsError.domain
-        let errorCode = nsError.code
-
+        let key = DownloadTaskKey(session: session, task: task)
+        guard let entry = callbackRegistry.lookup(key, description: task.taskDescription) else { return }
+        callbackRegistry.beginWork()
         Task { @MainActor in
-            if self.store.verboseLogging {
-                LogStore.shared.info("[download.diag] task completed with error · session=\(sessionName) task=\(identifier) domain=\(errorDomain) code=\(errorCode)")
-            }
-            if let context = self.hlsSegmentContexts.removeValue(forKey: identifier) {
-                context.continuation.resume(throwing: error)
-                return
-            }
-
-            guard let context = self.contexts.removeValue(forKey: identifier) else { return }
-            guard self.isCurrentRun(context.recordID, token: context.runToken) else { return }
-
-            self.abort(
-                id: context.recordID,
-                token: context.runToken,
-                message: self.downloadErrorMessage(for: error)
-            )
+            defer { self.callbackRegistry.endWork() }
+            self.failResponse(key: key, identity: entry.identity, error: error)
         }
     }
 
-    public nonisolated func urlSessionDidFinishEvents(
-        forBackgroundURLSession session: URLSession
-    ) {
-        let identifier = session.configuration.identifier ?? "com.aholic.nox.downloads"
+    public nonisolated func urlSession(_ session: URLSession, task: URLSessionTask,
+                                        willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                                        completionHandler: @escaping (URLRequest?) -> Void) {
+        let key = DownloadTaskKey(session: session, task: task)
+        guard let entry = callbackRegistry.lookup(key, description: task.taskDescription) else { completionHandler(nil); return }
+        callbackRegistry.beginWork()
         Task { @MainActor in
-            if self.store.verboseLogging {
-                LogStore.shared.info("[download.diag] background events finished · session=\(identifier)")
+            defer { self.callbackRegistry.endWork() }
+            guard self.isCurrentRun(entry.identity.recordID, token: entry.identity.runToken), let url = request.url,
+                  !(response.url?.scheme == "https" && url.scheme != "https"),
+                  let snapshot = self.contexts[key]?.requestContext ?? self.hlsSegmentContexts[key]?.requestContext else {
+                completionHandler(nil); return
             }
+            do {
+                var next = try snapshot.applying(to: url, generation: self.credentialGeneration)
+                next.allowsCellularAccess = self.allowsCellularDownloads
+                if let context = self.contexts[key], let range = context.range {
+                    next.setValue("bytes=\(range.lowerBound)-\(range.upperBound)", forHTTPHeaderField: "Range")
+                    next.setValue(context.resource.strongETag, forHTTPHeaderField: "If-Range")
+                }
+                completionHandler(next)
+            } catch { completionHandler(nil) }
         }
-        BackgroundSessionEvents.shared.complete(identifier: identifier)
+    }
+
+    public nonisolated func urlSession(_ session: URLSession, task: URLSessionTask,
+                                        didReceive challenge: URLAuthenticationChallenge,
+                                        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        completionHandler(challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust
+            ? .performDefaultHandling : .cancelAuthenticationChallenge, nil)
+    }
+
+    public nonisolated func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
+        guard session.configuration.identifier == "com.aholic.nox.downloads" else { return }
+        Task { @MainActor in
+            self.backgroundEventsFinished = true
+            let waiters = self.eventWaiters; self.eventWaiters.removeAll()
+            waiters.forEach { $0.resume() }
+            await self.finishBackgroundEvents(identifier: "com.aholic.nox.downloads")
+        }
     }
 }

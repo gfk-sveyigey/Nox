@@ -5,6 +5,7 @@ import Foundation
 /// 由 App 层的 `AppState` 实现，解析模块不反向依赖状态类。
 @MainActor
 public protocol SiteAvailabilityProviding: AnyObject {
+    var siteAvailabilityRevision: Int { get }
     func isSiteEnabled(_ identifier: String) -> Bool
 }
 
@@ -14,4 +15,8 @@ public protocol SiteAvailabilityProviding: AnyObject {
 /// 具体的解析器实现仍然保持模块内可见。
 public enum SnifferSite {
     public static let identifier = "sniffer"
+}
+
+public extension SiteAvailabilityProviding {
+    var siteAvailabilityRevision: Int { 0 }
 }

@@ -6164,7 +6164,1367 @@
           }
         }
       }
+    },
+  "Cookie 地址超出当前授权页面范围": {
+    "localizations": {
+      "en": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "The cookie URL is outside the currently authorized page scope"
+        }
+      },
+      "de": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Die Cookie-Adresse liegt außerhalb des aktuell für diese Seite freigegebenen Bereichs"
+        }
+      },
+      "fr": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "L’adresse du cookie dépasse le périmètre de la page actuellement autorisée"
+        }
+      },
+      "ko": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Cookie 주소가 현재 허용된 페이지 범위를 벗어났습니다"
+        }
+      }
     }
+  },
+  "Cookie 清理未完成": {
+    "localizations": {
+      "en": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Cookie clearing is incomplete"
+        }
+      },
+      "de": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Cookies wurden nicht vollständig gelöscht"
+        }
+      },
+      "fr": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "La suppression des cookies est incomplète"
+        }
+      },
+      "ko": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Cookie 삭제가 완료되지 않았습니다"
+        }
+      }
+    }
+  },
+  "cookies 可读取当前授权页面同源且适用的 Cookie；不授权其它站点。": {
+    "localizations": {
+      "en": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "cookies can read applicable cookies from the same origin as the currently authorized page; it does not grant access to other sites."
+        }
+      },
+      "de": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "cookies kann anwendbare Cookies derselben Herkunft wie die aktuell autorisierte Seite lesen; andere Websites werden dadurch nicht freigegeben."
+        }
+      },
+      "fr": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "cookies permet de lire les cookies applicables de même origine que la page actuellement autorisée ; cela n’autorise pas l’accès à d’autres sites."
+        }
+      },
+      "ko": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "cookies는 현재 허용된 페이지와 출처가 같고 해당 페이지에 적용되는 Cookie를 읽을 수 있습니다. 다른 사이트에 대한 접근은 허용하지 않습니다."
+        }
+      }
+    }
+  },
+  "page.eval 可在当前网页执行代码，读取页面内容并以页面能力发起操作。": {
+    "localizations": {
+      "en": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "page.eval can execute code on the current webpage, read its content, and perform actions using the page’s capabilities."
+        }
+      },
+      "de": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "page.eval kann Code auf der aktuellen Webseite ausführen, deren Inhalte lesen und mit den Berechtigungen der Seite Aktionen auslösen."
+        }
+      },
+      "fr": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "page.eval peut exécuter du code dans la page actuelle, lire son contenu et effectuer des actions avec les capacités de cette page."
+        }
+      },
+      "ko": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "page.eval은 현재 웹페이지에서 코드를 실행하고 페이지 내용을 읽으며 페이지의 권한으로 작업을 수행할 수 있습니다."
+        }
+      }
+    }
+  },
+  "不允许将请求正文重定向到其它来源": {
+    "localizations": {
+      "en": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Redirecting the request body to another origin is not allowed"
+        }
+      },
+      "de": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Der Anfragetext darf nicht an eine andere Herkunft weitergeleitet werden"
+        }
+      },
+      "fr": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "La redirection du corps de la requête vers une autre origine n’est pas autorisée"
+        }
+      },
+      "ko": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "요청 본문을 다른 출처로 리디렉션할 수 없습니다"
+        }
+      }
+    }
+  },
+  "不是有效的 HTTP 响应": {
+    "localizations": {
+      "en": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Not a valid HTTP response"
+        }
+      },
+      "de": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Keine gültige HTTP-Antwort"
+        }
+      },
+      "fr": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "La réponse HTTP n’est pas valide"
+        }
+      },
+      "ko": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "유효한 HTTP 응답이 아닙니다"
+        }
+      }
+    }
+  },
+  "信任并导入": {
+    "localizations": {
+      "en": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Trust and Import"
+        }
+      },
+      "de": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Vertrauen und importieren"
+        }
+      },
+      "fr": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Faire confiance et importer"
+        }
+      },
+      "ko": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "신뢰하고 가져오기"
+        }
+      }
+    }
+  },
+  "信任并导入插件": {
+    "localizations": {
+      "en": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Trust and Import Plugin"
+        }
+      },
+      "de": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Plugin vertrauen und importieren"
+        }
+      },
+      "fr": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Faire confiance au plugin et l’importer"
+        }
+      },
+      "ko": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "플러그인 신뢰 및 가져오기"
+        }
+      }
+    }
+  },
+  "共享或待导入收件箱：": {
+    "localizations": {
+      "en": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Shared or pending import inbox:"
+        }
+      },
+      "de": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Geteilter Posteingang oder ausstehende Importe:"
+        }
+      },
+      "fr": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Boîte partagée ou imports en attente :"
+        }
+      },
+      "ko": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "공유 또는 가져오기 대기 수신함:"
+        }
+      }
+    }
+  },
+  "已安装，但收件文件未能清理，下次可重试。": {
+    "localizations": {
+      "en": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Installed, but the inbox file could not be cleaned up. You can retry later."
+        }
+      },
+      "de": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Installiert, aber die Datei im Posteingang konnte nicht entfernt werden. Du kannst es später erneut versuchen."
+        }
+      },
+      "fr": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Installation effectuée, mais le fichier reçu n’a pas pu être supprimé. Vous pourrez réessayer plus tard."
+        }
+      },
+      "ko": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "설치되었지만 수신 파일을 정리하지 못했습니다. 나중에 다시 시도할 수 있습니다."
+        }
+      }
+    }
+  },
+  "插件内容已变化，请重新确认。": {
+    "localizations": {
+      "en": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "The plugin content has changed. Please review and confirm again."
+        }
+      },
+      "de": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Der Plugin-Inhalt hat sich geändert. Bitte prüfe und bestätige ihn erneut."
+        }
+      },
+      "fr": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Le contenu du plugin a changé. Veuillez le vérifier et confirmer à nouveau."
+        }
+      },
+      "ko": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "플러그인 내용이 변경되었습니다. 다시 검토하고 확인하세요."
+        }
+      }
+    }
+  },
+  "插件可执行代码。发布者身份未经验证；文件格式加密不代表签名或可信认证。仅导入您信任的来源。": {
+    "localizations": {
+      "en": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Plugins can execute code. The publisher’s identity has not been verified; encryption of the file format does not constitute a signature or proof of trust. Only import from sources you trust."
+        }
+      },
+      "de": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Plugins können Code ausführen. Die Identität des Herausgebers wurde nicht überprüft; die Verschlüsselung des Dateiformats ist weder eine Signatur noch ein Vertrauensnachweis. Importiere nur aus Quellen, denen du vertraust."
+        }
+      },
+      "fr": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Les plugins peuvent exécuter du code. L’identité de l’éditeur n’a pas été vérifiée ; le chiffrement du format de fichier ne constitue ni une signature ni une preuve de confiance. Importez uniquement depuis des sources de confiance."
+        }
+      },
+      "ko": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "플러그인은 코드를 실행할 수 있습니다. 게시자의 신원은 확인되지 않았으며 파일 형식의 암호화가 서명이나 신뢰 인증을 의미하지 않습니다. 신뢰하는 출처에서만 가져오세요."
+        }
+      }
+    }
+  },
+  "插件导入": {
+    "localizations": {
+      "en": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Plugin Import"
+        }
+      },
+      "de": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Plugin-Import"
+        }
+      },
+      "fr": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Importation de plugin"
+        }
+      },
+      "ko": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "플러그인 가져오기"
+        }
+      }
+    }
+  },
+  "插件没有 cookies 权限": {
+    "localizations": {
+      "en": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "The plugin does not have the cookies permission"
+        }
+      },
+      "de": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Das Plugin hat keine cookies-Berechtigung"
+        }
+      },
+      "fr": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Le plugin ne dispose pas de l’autorisation cookies"
+        }
+      },
+      "ko": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "플러그인에 cookies 권한이 없습니다"
+        }
+      }
+    }
+  },
+  "无法撤回已保存的下载凭证，Cookie 尚未删除。请重试。": {
+    "localizations": {
+      "en": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Saved download credentials could not be revoked. Cookies have not been deleted. Please try again."
+        }
+      },
+      "de": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Die gespeicherten Download-Zugangsdaten konnten nicht widerrufen werden. Die Cookies wurden nicht gelöscht. Bitte versuche es erneut."
+        }
+      },
+      "fr": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Les identifiants de téléchargement enregistrés n’ont pas pu être révoqués. Les cookies n’ont pas été supprimés. Veuillez réessayer."
+        }
+      },
+      "ko": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "저장된 다운로드 인증 정보를 철회하지 못했습니다. Cookie는 삭제되지 않았습니다. 다시 시도하세요."
+        }
+      }
+    }
+  },
+  "替换已有版本：": {
+    "localizations": {
+      "en": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Replace installed version:"
+        }
+      },
+      "de": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Installierte Version ersetzen:"
+        }
+      },
+      "fr": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Remplacer la version installée :"
+        }
+      },
+      "ko": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "설치된 버전 교체:"
+        }
+      }
+    }
+  },
+  "未提供": {
+    "localizations": {
+      "en": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Not provided"
+        }
+      },
+      "de": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Nicht angegeben"
+        }
+      },
+      "fr": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Non renseigné"
+        }
+      },
+      "ko": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "제공되지 않음"
+        }
+      }
+    }
+  },
+  "权限变化：": {
+    "localizations": {
+      "en": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Permission changes:"
+        }
+      },
+      "de": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Berechtigungsänderungen:"
+        }
+      },
+      "fr": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Modifications des autorisations :"
+        }
+      },
+      "ko": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "권한 변경:"
+        }
+      }
+    }
+  },
+  "来源文件：": {
+    "localizations": {
+      "en": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Source file:"
+        }
+      },
+      "de": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Quelldatei:"
+        }
+      },
+      "fr": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Fichier source :"
+        }
+      },
+      "ko": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "원본 파일:"
+        }
+      }
+    }
+  },
+  "网络响应超过限制": {
+    "localizations": {
+      "en": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "The network response exceeds the limit"
+        }
+      },
+      "de": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Die Netzwerkantwort überschreitet das Limit"
+        }
+      },
+      "fr": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "La réponse réseau dépasse la limite"
+        }
+      },
+      "ko": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "네트워크 응답이 제한을 초과했습니다"
+        }
+      }
+    }
+  },
+  "网络地址不在插件允许列表内": {
+    "localizations": {
+      "en": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "The network URL is not on the plugin’s allowlist"
+        }
+      },
+      "de": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Die Netzwerkadresse steht nicht auf der Zulassungsliste des Plugins"
+        }
+      },
+      "fr": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "L’adresse réseau ne figure pas dans la liste autorisée du plugin"
+        }
+      },
+      "ko": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "네트워크 주소가 플러그인의 허용 목록에 없습니다"
+        }
+      }
+    }
+  },
+  "网络范围变化：": {
+    "localizations": {
+      "en": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Network scope changes:"
+        }
+      },
+      "de": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Änderungen des Netzwerkbereichs:"
+        }
+      },
+      "fr": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Modifications du périmètre réseau :"
+        }
+      },
+      "ko": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "네트워크 범위 변경:"
+        }
+      }
+    }
+  },
+  "网络范围：": {
+    "localizations": {
+      "en": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Network scope:"
+        }
+      },
+      "de": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Netzwerkbereich:"
+        }
+      },
+      "fr": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Périmètre réseau :"
+        }
+      },
+      "ko": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "네트워크 범위:"
+        }
+      }
+    }
+  },
+  "能力：": {
+    "localizations": {
+      "en": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Capabilities:"
+        }
+      },
+      "de": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Funktionen:"
+        }
+      },
+      "fr": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Capacités :"
+        }
+      },
+      "ko": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "기능:"
+        }
+      }
+    }
+  },
+  "自报作者（未验证）：": {
+    "localizations": {
+      "en": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Self-reported author (unverified):"
+        }
+      },
+      "de": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Angegebener Autor (nicht überprüft):"
+        }
+      },
+      "fr": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Auteur déclaré (non vérifié) :"
+        }
+      },
+      "ko": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "자체 기재 작성자(미확인):"
+        }
+      }
+    }
+  },
+  "请求已失效，请从当前网页重新选择下载。": {
+    "localizations": {
+      "en": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "This request has expired. Please select the download again from the current webpage."
+        }
+      },
+      "de": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Diese Anfrage ist nicht mehr gültig. Bitte wähle den Download auf der aktuellen Webseite erneut aus."
+        }
+      },
+      "fr": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Cette requête n’est plus valide. Veuillez sélectionner à nouveau le téléchargement depuis la page actuelle."
+        }
+      },
+      "ko": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "요청이 만료되었습니다. 현재 웹페이지에서 다운로드를 다시 선택하세요."
+        }
+      }
+    }
+  },
+  "适用站点：": {
+    "localizations": {
+      "en": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Applicable sites:"
+        }
+      },
+      "de": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Unterstützte Websites:"
+        }
+      },
+      "fr": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Sites concernés :"
+        }
+      },
+      "ko": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "적용 사이트:"
+        }
+      }
+    }
+  },
+  "重定向地址不在插件允许列表内": {
+    "localizations": {
+      "en": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "The redirect URL is not on the plugin’s allowlist"
+        }
+      },
+      "de": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Die Weiterleitungsadresse steht nicht auf der Zulassungsliste des Plugins"
+        }
+      },
+      "fr": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "L’adresse de redirection ne figure pas dans la liste autorisée du plugin"
+        }
+      },
+      "ko": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "리디렉션 주소가 플러그인의 허용 목록에 없습니다"
+        }
+      }
+    }
+  },
+  "重定向次数超过限制": {
+    "localizations": {
+      "en": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Too many redirects"
+        }
+      },
+      "de": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Zu viele Weiterleitungen"
+        }
+      },
+      "fr": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Trop de redirections"
+        }
+      },
+      "ko": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "리디렉션 횟수가 제한을 초과했습니다"
+        }
+      }
+    }
+  },
+  "重试待导入插件": {
+    "localizations": {
+      "en": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Retry Pending Plugin Imports"
+        }
+      },
+      "de": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Ausstehende Plugin-Importe erneut versuchen"
+        }
+      },
+      "fr": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Réessayer les imports de plugins en attente"
+        }
+      },
+      "ko": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "대기 중인 플러그인 가져오기 재시도"
+        }
+      }
+    }
+  },
+  "插件没有 http 权限": {
+    "localizations": {
+      "en": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "The plugin does not have the http permission"
+        }
+      },
+      "de": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Das Plugin hat keine http-Berechtigung"
+        }
+      },
+      "fr": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Le plugin ne dispose pas de l’autorisation http"
+        }
+      },
+      "ko": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "플러그인에 http 권한이 없습니다"
+        }
+      }
+    }
+  },
+  "page.eval 可读取当前网页内容及脚本可见凭证，并以网页登录身份执行操作或发起网络请求；网页执行不受原生 HTTP 网络范围限制。": {
+    "localizations": {
+      "en": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "page.eval can read the current webpage and credentials accessible to its scripts, and perform actions or make network requests as the signed-in website user; webpage execution is not restricted by the native HTTP network scope."
+        }
+      },
+      "de": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "page.eval kann den Inhalt der aktuellen Webseite und für Skripte sichtbare Zugangsdaten lesen sowie im Kontext des auf der Website angemeldeten Benutzers Aktionen ausführen oder Netzwerkanfragen senden; die Ausführung auf der Webseite unterliegt nicht dem Netzwerkbereich für native HTTP-Anfragen."
+        }
+      },
+      "fr": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "page.eval peut lire le contenu de la page actuelle et les identifiants accessibles aux scripts, puis effectuer des actions ou des requêtes réseau avec l’identité connectée sur le site ; l’exécution dans la page n’est pas limitée par le périmètre réseau des requêtes HTTP natives."
+        }
+      },
+      "ko": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "page.eval은 현재 웹페이지의 내용과 스크립트에서 접근 가능한 인증 정보를 읽고, 웹사이트에 로그인한 사용자의 권한으로 작업을 수행하거나 네트워크 요청을 보낼 수 있습니다. 웹페이지 내 실행에는 네이티브 HTTP의 네트워크 범위 제한이 적용되지 않습니다."
+        }
+      }
+    }
+  },
+  "历史后台与画中画方案参考": {
+    "localizations": {
+      "en": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Historical background processing and PiP references"
+        }
+      },
+      "de": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Historische Referenzen für Hintergrundverarbeitung und Bild-in-Bild"
+        }
+      },
+      "fr": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Références historiques pour le traitement en arrière-plan et l’image dans l’image"
+        }
+      },
+      "ko": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "과거 백그라운드 처리 및 화면 속 화면 방식 참고 자료"
+        }
+      }
+    }
+  },
+  "上述项目用于历史方案参考，保留原作者署名与项目地址。当前画中画使用公开系统接口；窗口、控件和与其他 App 的切换由 iOS 决定，不保证跨 App 共存。本项目与上述项目无隶属关系。": {
+    "localizations": {
+      "en": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "The projects above are historical references; their original authors and project links are retained. The current PiP implementation uses public system APIs. iOS controls its window, controls, and switching between apps; cross-app coexistence is not guaranteed. This project is not affiliated with those projects."
+        }
+      },
+      "de": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Die oben genannten Projekte dienen als historische Referenzen; die ursprünglichen Autoren und Projektlinks bleiben genannt. Die aktuelle Bild-in-Bild-Implementierung nutzt öffentliche Systemschnittstellen. Fenster, Bedienelemente und der Wechsel zwischen Apps werden von iOS gesteuert; die gleichzeitige Nutzung durch mehrere Apps ist nicht garantiert. Dieses Projekt steht in keiner Verbindung zu den genannten Projekten."
+        }
+      },
+      "fr": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Les projets ci-dessus sont des références historiques ; les auteurs d’origine et les liens des projets sont conservés. L’implémentation actuelle de l’image dans l’image utilise les API publiques du système. iOS gère la fenêtre, les commandes et le passage entre les apps ; la coexistence entre apps n’est pas garantie. Ce projet n’est pas affilié à ces projets."
+        }
+      },
+      "ko": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "위 프로젝트는 과거 방식의 참고 자료이며 원저자와 프로젝트 링크를 유지합니다. 현재 화면 속 화면 구현은 공개 시스템 API를 사용합니다. 창, 제어 항목 및 앱 간 전환은 iOS가 결정하며 여러 앱의 화면 속 화면 공존을 보장하지 않습니다. 이 프로젝트는 위 프로젝트들과 제휴 관계가 없습니다."
+        }
+      }
+    }
+  },
+  "Download credentials were cleared. Parse the source again.": {
+    "localizations": {
+      "zh-Hans": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "下载凭据已清除，请重新解析来源。"
+        }
+      },
+      "en": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Download credentials were cleared. Parse the source again."
+        }
+      },
+      "de": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Die Download-Zugangsdaten wurden gelöscht. Analysiere die Quelle erneut."
+        }
+      },
+      "fr": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Les identifiants de téléchargement ont été effacés. Analysez à nouveau la source."
+        }
+      },
+      "ko": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "다운로드 인증 정보가 삭제되었습니다. 원본을 다시 분석하세요."
+        }
+      }
+    }
+  },
+  "Unsupported download URL.": {
+    "localizations": {
+      "zh-Hans": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "不支持的下载地址。"
+        }
+      },
+      "en": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Unsupported download URL."
+        }
+      },
+      "de": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Nicht unterstützte Download-Adresse."
+        }
+      },
+      "fr": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Adresse de téléchargement non prise en charge."
+        }
+      },
+      "ko": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "지원하지 않는 다운로드 주소입니다."
+        }
+      }
+    }
+  },
+  "Invalid or unsuccessful download response.": {
+    "localizations": {
+      "zh-Hans": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "下载响应无效或未成功。"
+        }
+      },
+      "en": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Invalid or unsuccessful download response."
+        }
+      },
+      "de": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Die Download-Antwort ist ungültig oder nicht erfolgreich."
+        }
+      },
+      "fr": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "La réponse de téléchargement est invalide ou indique un échec."
+        }
+      },
+      "ko": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "다운로드 응답이 유효하지 않거나 실패했습니다."
+        }
+      }
+    }
+  },
+  "The server returned an invalid byte range. Retry to probe the resource again.": {
+    "localizations": {
+      "zh-Hans": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "服务器返回的字节范围无效，请重试以重新探测资源。"
+        }
+      },
+      "en": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "The server returned an invalid byte range. Retry to probe the resource again."
+        }
+      },
+      "de": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Der Server hat einen ungültigen Bytebereich zurückgegeben. Versuche es erneut, um die Ressource neu zu prüfen."
+        }
+      },
+      "fr": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Le serveur a renvoyé une plage d’octets invalide. Réessayez pour sonder à nouveau la ressource."
+        }
+      },
+      "ko": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "서버가 유효하지 않은 바이트 범위를 반환했습니다. 리소스를 다시 확인하려면 재시도하세요."
+        }
+      }
+    }
+  },
+  "The remote resource changed. Retry to download its current version.": {
+    "localizations": {
+      "zh-Hans": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "远程资源已变化，请重试以下载当前版本。"
+        }
+      },
+      "en": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "The remote resource changed. Retry to download its current version."
+        }
+      },
+      "de": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Die entfernte Ressource hat sich geändert. Versuche es erneut, um die aktuelle Version herunterzuladen."
+        }
+      },
+      "fr": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "La ressource distante a changé. Réessayez pour télécharger sa version actuelle."
+        }
+      },
+      "ko": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "원격 리소스가 변경되었습니다. 현재 버전을 다운로드하려면 재시도하세요."
+        }
+      }
+    }
+  },
+  "The response is empty or is not a supported media file.": {
+    "localizations": {
+      "zh-Hans": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "响应为空或不是受支持的媒体文件。"
+        }
+      },
+      "en": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "The response is empty or is not a supported media file."
+        }
+      },
+      "de": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Die Antwort ist leer oder enthält keine unterstützte Mediendatei."
+        }
+      },
+      "fr": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "La réponse est vide ou ne contient pas de fichier multimédia pris en charge."
+        }
+      },
+      "ko": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "응답이 비어 있거나 지원되는 미디어 파일이 아닙니다."
+        }
+      }
+    }
+  },
+  "Unsupported HLS manifest: %@": {
+    "localizations": {
+      "zh-Hans": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "不支持的 HLS 清单：%@"
+        }
+      },
+      "en": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Unsupported HLS manifest: %@"
+        }
+      },
+      "de": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Nicht unterstütztes HLS-Manifest: %@"
+        }
+      },
+      "fr": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Manifeste HLS non pris en charge : %@"
+        }
+      },
+      "ko": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "지원하지 않는 HLS 매니페스트: %@"
+        }
+      }
+    }
+  },
+  "Invalid HLS IV length: %d": {
+    "localizations": {
+      "zh-Hans": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "HLS IV 长度无效：%d"
+        }
+      },
+      "en": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Invalid HLS IV length: %d"
+        }
+      },
+      "de": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Ungültige HLS-IV-Länge: %d"
+        }
+      },
+      "fr": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Longueur IV HLS invalide : %d"
+        }
+      },
+      "ko": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "유효하지 않은 HLS IV 길이: %d"
+        }
+      }
+    }
+  },
+  "Download parts are missing or have an unexpected length.": {
+    "localizations": {
+      "zh-Hans": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "下载分片缺失或长度不符。"
+        }
+      },
+      "en": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Download parts are missing or have an unexpected length."
+        }
+      },
+      "de": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Download-Teile fehlen oder haben eine unerwartete Länge."
+        }
+      },
+      "fr": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Des fragments de téléchargement sont manquants ou leur longueur est inattendue."
+        }
+      },
+      "ko": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "다운로드 조각이 없거나 길이가 예상과 다릅니다."
+        }
+      }
+    }
+  },
+  "This scoped download resumes in the foreground.": {
+    "localizations": {
+      "zh-Hans": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "此受限授权下载将在前台继续。"
+        }
+      },
+      "en": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "This scoped download resumes in the foreground."
+        }
+      },
+      "de": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Dieser Download mit begrenztem Autorisierungsbereich wird im Vordergrund fortgesetzt."
+        }
+      },
+      "fr": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Ce téléchargement à autorisation limitée reprend au premier plan."
+        }
+      },
+      "ko": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "인증 범위가 제한된 이 다운로드는 포그라운드에서 계속됩니다."
+        }
+      }
+    }
+  },
+  "Download commit recovery failed; original evidence retained.": {
+    "localizations": {
+      "zh-Hans": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "下载成品提交恢复失败，原始证据已保留。"
+        }
+      },
+      "en": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Download commit recovery failed; original evidence retained."
+        }
+      },
+      "de": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Die Wiederherstellung des Download-Abschlusses ist fehlgeschlagen; die ursprünglichen Nachweisdaten bleiben erhalten."
+        }
+      },
+      "fr": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "La récupération de la validation du téléchargement a échoué ; les éléments d’origine ont été conservés."
+        }
+      },
+      "ko": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "다운로드 완료 확정 복구에 실패했습니다. 원본 증거 자료는 보존되었습니다."
+        }
+      }
+    }
+  },
+  "Download cancelled.": {
+    "localizations": {
+      "zh-Hans": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "下载已取消。"
+        }
+      },
+      "en": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Download cancelled."
+        }
+      },
+      "de": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Download abgebrochen."
+        }
+      },
+      "fr": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "Téléchargement annulé."
+        }
+      },
+      "ko": {
+        "stringUnit": {
+          "state": "translated",
+          "value": "다운로드가 취소되었습니다."
+        }
+      }
+    }
+  }
   },
   "version" : "1.0"
 }

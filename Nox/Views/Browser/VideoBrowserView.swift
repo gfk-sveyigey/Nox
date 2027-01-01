@@ -25,6 +25,9 @@ struct VideoBrowserView: View {
     @State var address = ""
     @State var parsedVideo: ParsedVideo?
     @State var isParsing = false
+    @State var parseRunID: UUID?
+    @State var automaticParseTask: Task<Void, Never>?
+    @State var activeUIParseTask: Task<ParsedVideo, Error>?
     @State var errorMessage: String?
     /// 解析面板内的错误（与地址栏的 `errorMessage` 分开，避免弹窗抢在面板之上）
     @State var parseError: String?
@@ -32,6 +35,7 @@ struct VideoBrowserView: View {
     @State var showSniffer = false
     @State var queuedDownloadRequests: [DownloadRequest] = []
     @State var pendingRequest: DownloadRequest?
+    @State var filenameRequestID: UUID?
     @State var isFilenameDialogPresented = false
     /// 只存**不含扩展名**的主名 —— 扩展名固定，不让用户改
     @State var filenameInput = ""
@@ -58,7 +62,9 @@ struct VideoBrowserView: View {
         let title: String
         let variant: VideoVariant
         let referer: URL?
-        let cookieHeader: String?
+        let documentID: UUID
+        let captureToken: UUID
+        let requestContext: DownloadRequestContext
         let metadata: DownloadMetadata
         /// 固定的扩展名（不含点）。用户无法修改
         let fileExtension: String
@@ -82,11 +88,29 @@ struct VideoBrowserView: View {
         self.parseRequest = parseRequest
     }
 
+    func invalidatePageWork() {
+        automaticParseTask?.cancel()
+        automaticParseTask = nil
+        activeUIParseTask?.cancel()
+        activeUIParseTask = nil
+        parseRunID = nil
+        isParsing = false
+        parsedVideo = nil
+        parseError = nil
+        queuedDownloadRequests.removeAll()
+        pendingRequest = nil
+        filenameRequestID = nil
+        isFilenameDialogPresented = false
+    }
+
     func scheduleAutomaticParse() {
+        automaticParseTask?.cancel()
         guard !showingHome, !isUsingGenericSniffer else { return }
-        Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 350_000_000)
-            guard !showingHome, parser.canParseCurrentPage, !isParsing else { return }
+        let generation = parser.documentID
+        automaticParseTask = Task { @MainActor in
+            do { try await Task.sleep(nanoseconds: 350_000_000) } catch { return }
+            guard !Task.isCancelled, !showingHome, parser.isCurrentDocument(generation),
+                  parser.canParseCurrentPage, !isParsing else { return }
             await parse()
         }
     }
@@ -176,6 +200,7 @@ struct VideoBrowserView: View {
                 errorMessage = message
             }
             .onAppear {
+                parser.credentialGenerationProvider = { [weak downloads] in downloads?.credentialGeneration }
                 parser.setDesktopMode(appState.browserDesktopMode)
                 loadRequestedURLIfNeeded()
                 parser.refreshSiteRules()
@@ -193,6 +218,10 @@ struct VideoBrowserView: View {
                 syncAddress(with: newValue)
                 parsedVideo = nil
                 parseError = nil
+                scheduleAutomaticParse()
+            }
+            .onChange(of: parser.documentID) { _, _ in
+                invalidatePageWork()
                 scheduleAutomaticParse()
             }
             .onChange(of: parser.pageReady) { _, ready in
@@ -253,6 +282,7 @@ struct VideoBrowserView: View {
 
                 Button(L("取消"), role: .cancel) {
                     pendingRequest = nil
+                    filenameRequestID = nil
                 }
             } message: { request in
                 VStack(alignment: .leading, spacing: 4) {
@@ -265,6 +295,7 @@ struct VideoBrowserView: View {
                 // 只丢弃待办请求，不会入队下载。
                 if !presented {
                     pendingRequest = nil
+                    filenameRequestID = nil
                     Task {
                         try? await Task.sleep(nanoseconds: 450_000_000)
                         presentNextDownload()

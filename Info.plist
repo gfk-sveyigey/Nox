@@ -46,7 +46,7 @@
     <array>
         <string>com.aholic.nox.refresh</string>
         <string>com.aholic.nox.processing</string>
-        <string>com.aholic.nox.continued-processing</string>
+        <string>com.aholic.nox.continued-processing.*</string>
     </array>
     <key>UIFileSharingEnabled</key>
     <true/>

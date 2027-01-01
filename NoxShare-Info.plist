@@ -33,7 +33,7 @@
         <key>NSExtensionAttributes</key>
         <dict>
             <key>NSExtensionActivationRule</key>
-            <string>SUBQUERY(extensionItems, $item, SUBQUERY($item.attachments, $attachment, (ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "public.url" AND NOT ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "public.file-url") OR ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "com.aholic.nox.plugin").@count == $item.attachments.@count AND $item.attachments.@count &gt; 0).@count == extensionItems.@count AND extensionItems.@count &gt; 0</string>
+            <string>SUBQUERY(extensionItems, $item, SUBQUERY($item.attachments, $attachment, ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "public.url" OR ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "public.plain-text" OR ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "com.aholic.nox.plugin").@count == $item.attachments.@count AND $item.attachments.@count &gt; 0).@count == extensionItems.@count AND extensionItems.@count &gt; 0</string>
         </dict>
         <key>NSExtensionPointIdentifier</key>
         <string>com.apple.share-services</string>

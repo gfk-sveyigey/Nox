@@ -9,7 +9,9 @@ public struct BrowserDownloadRequest {
     public let url: URL
     public let filename: String
     public let referer: URL?
-    public let cookieHeader: String?
+    public let documentID: UUID
+    public let captureToken: UUID
+    public let requestContext: DownloadRequestContext
     public let metadata: DownloadMetadata
 }
 
@@ -17,6 +19,7 @@ struct BrowserDownloadContext {
     let referer: URL?
     let webView: WKWebView
     let download: WKDownload
+    let documentID: UUID
 }
 
 extension VideoParser {
@@ -29,10 +32,8 @@ extension VideoParser {
     }
 
     private func accept(_ download: WKDownload, from webView: WKWebView) {
-        let request = download.originalRequest
-        let refererHeader = request?.value(forHTTPHeaderField: "Referer")
-        let referer = refererHeader.flatMap { URL(string: $0) } ?? webView.url
-        pendingWebDownloads[ObjectIdentifier(download)] = BrowserDownloadContext(referer: referer, webView: webView, download: download)
+        let referer = webView.url
+        pendingWebDownloads[ObjectIdentifier(download)] = BrowserDownloadContext(referer: referer, webView: webView, download: download, documentID: documentID)
         download.delegate = self
         restorePageAfterDownload()
     }
@@ -69,30 +70,38 @@ extension VideoParser {
         var metadata = DownloadMetadata()
         metadata.originalPageURL = referer
         metadata.allowsHTMLResponse = response.mimeType?.lowercased() == "text/html"
-        var headers = request?.allHTTPHeaderFields ?? [:]
-        let originalURL = request?.url
-        let sameOrigin = originalURL?.scheme == url.scheme && originalURL?.host == url.host && originalURL?.port == url.port
-        headers = headers.filter { name, _ in
-            let name = name.lowercased()
-            return ["accept", "accept-language", "user-agent"].contains(name) ||
-                (sameOrigin && name == "authorization")
+        // Only an explicit safe header set is replayed. Authorization/Origin/Cookie
+        // from the navigation request never become generic download headers.
+        let headers = (request?.allHTTPHeaderFields ?? [:]).filter {
+            ["accept", "accept-language", "user-agent"].contains($0.key.lowercased())
         }
-        if !headers.keys.contains(where: { $0.lowercased() == "user-agent" }),
-           let userAgent = context.webView.customUserAgent {
-            headers["User-Agent"] = userAgent
-        }
-        // Keep arbitrary downloads on the generic file path, including .m3u8 files.
         metadata.isWebpageDownload = true
-        metadata.requestHeaders = headers
+        metadata.requestHeaders = nil
         let finalFilename = filename
-        let finalMetadata = metadata
-        Task {
-            let cookieHeader = await WKWebPageContext(webView: context.webView).cookieHeader(matching: url)
-            LogStore.shared.info("web download handed to queue · filename=\(finalFilename)")
-            downloadRequests.send(BrowserDownloadRequest(
-                url: url, filename: finalFilename, referer: referer,
-                cookieHeader: cookieHeader, metadata: finalMetadata
-            ))
+        let initialMetadata = metadata
+        guard let fence = CredentialCaptureFence.shared.captureToken(),
+              let credentialGeneration = credentialGenerationProvider?() else { return }
+        Task { @MainActor [weak self] in
+            guard let self, self.documentID == context.documentID,
+                  self.browserWebView === context.webView else { return }
+            do {
+                _ = try await self.synchronizeDocument()
+                let generation = self.documentID
+                guard CredentialCaptureFence.shared.isValid(fence),
+                      self.credentialGenerationProvider?() == credentialGeneration else { return }
+                let origins = DownloadRequestContext.origin(of: url).map { [$0] } ?? []
+                let requestContext = try await self.requestContext(for: [url], documentID: generation,
+                    credentialGeneration: credentialGeneration, cookieOrigins: origins, requestHeaders: headers)
+                guard self.isCurrentDocument(generation), CredentialCaptureFence.shared.isValid(fence),
+                      self.credentialGenerationProvider?() == credentialGeneration else { return }
+                var metadata = initialMetadata
+                metadata.requestContext = requestContext
+                self.downloadRequests.send(BrowserDownloadRequest(
+                    url: url, filename: finalFilename, referer: referer, documentID: generation,
+                    captureToken: fence, requestContext: requestContext, metadata: metadata
+                ))
+            } catch is CancellationError { }
+            catch { self.downloadErrors.send(error.localizedDescription) }
         }
     }
 

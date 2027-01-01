@@ -69,14 +69,13 @@ final class BackgroundRecovery {
         processing.requiresNetworkConnectivity = true
         processing.requiresExternalPower = false
 
-        do {
-            try BGTaskScheduler.shared.submit(refresh)
-            try BGTaskScheduler.shared.submit(processing)
-            LogStore.shared.info("background recovery submitted")
-        } catch {
-            LogStore.shared.warning(
-                "background recovery submit failed · \(error.localizedDescription)"
-            )
+        for request in [refresh, processing] as [BGTaskRequest] {
+            do {
+                try BGTaskScheduler.shared.submit(request)
+                LogStore.shared.info("background recovery request accepted · \(request.identifier)")
+            } catch {
+                LogStore.shared.warning("background recovery submit failed · \(request.identifier) · \(error.localizedDescription)")
+            }
         }
     }
 
@@ -92,17 +91,17 @@ final class BackgroundRecovery {
 
         let work = Task { @MainActor in
             let manager = AppServices.shared.downloadManager
-            manager.performBackgroundRecovery()
-            return manager.hasActiveDownloads
+            let success = await manager.performBackgroundRecoveryAndWait()
+            return (success: success, hasActiveDownloads: manager.hasActiveDownloads)
         }
 
         task.expirationHandler = {
             work.cancel()
         }
 
-        let stillActive = await work.value
-        let success = !work.isCancelled
+        let result = await work.value
+        let success = result.success && !work.isCancelled
         task.setTaskCompleted(success: success)
-        schedule(hasActiveDownloads: stillActive && success)
+        schedule(hasActiveDownloads: result.hasActiveDownloads && success)
     }
 }

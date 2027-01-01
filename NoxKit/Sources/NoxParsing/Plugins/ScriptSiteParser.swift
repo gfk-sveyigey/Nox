@@ -14,14 +14,17 @@ enum PluginOrigin: Equatable {
 final class ScriptSiteParser: VideoSiteParser {
     private let package: PluginPackage
     private let origin: PluginOrigin
+    private let deadlines: PluginRuntime.Deadlines
     private lazy var runtime = PluginRuntime(
         manifest: package.manifest,
-        source: package.source
+        source: package.source,
+        deadlines: deadlines
     )
 
-    init(package: PluginPackage, origin: PluginOrigin) {
+    init(package: PluginPackage, origin: PluginOrigin, deadlines: PluginRuntime.Deadlines = .init()) {
         self.package = package
         self.origin = origin
+        self.deadlines = deadlines
     }
 
     var identifier: String { package.manifest.id }

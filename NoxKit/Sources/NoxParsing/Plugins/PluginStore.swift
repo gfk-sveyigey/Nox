@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import NoxCore
 
@@ -50,6 +51,14 @@ public final class PluginStore {
         /// 同 ID 的已导入版本号；没有导入版本时为 nil（包内版本不算已存在）。
         public let existingVersion: String?
         public let existing: Existing?
+        public let author: String?
+        public let permissions: [String]
+        public let network: [String]
+        public let websiteHosts: [String]
+        public let previousPermissions: [String]?
+        public let previousNetwork: [String]?
+        /// Binds approval to the bytes inspected, never a publisher signature.
+        public let contentDigest: String
 
         public var exists: Bool { existing != nil }
 
@@ -75,15 +84,21 @@ public final class PluginStore {
     /// 插件占着解析规则；在设置页连续点击标题十次可以恢复。
     private let bundledEnabledKey = "Nox.bundledPluginsEnabled"
 
-    private init() {}
+    private let directoryOverride: URL?
+    private let defaults: UserDefaults
+    private init() { directoryOverride = nil; defaults = .standard }
+    init(directory: URL, defaults: UserDefaults) {
+        self.directoryOverride = directory
+        self.defaults = defaults
+    }
 
     /// 包内单文件插件默认不显示，只有用户显式恢复后才参与装配。
     public var showsBundledPlugins: Bool {
-        UserDefaults.standard.bool(forKey: bundledEnabledKey)
+        defaults.bool(forKey: bundledEnabledKey)
     }
 
     private var pluginsDirectory: URL {
-        DownloadStorage.pluginsDirectory
+        directoryOverride ?? DownloadStorage.pluginsDirectory
     }
 
     // MARK: - 加载
@@ -152,8 +167,11 @@ public final class PluginStore {
     ///
     /// 文件来自「文件」App、iCloud Drive 或其他 App 时可能带安全作用域，
     /// 这里用 `NSFileCoordinator` 读取，避免 File Provider 尚未同步完时拿到半个文件。
-    public func install(from url: URL) throws -> InstallResult {
+    public func install(from url: URL, expectedDigest: String? = nil) throws -> InstallResult {
         let (package, data) = try loadPackage(at: url)
+        if let expectedDigest, Self.digest(data) != expectedDigest {
+            throw PluginStoreError.readFailed(L("插件内容已变化，请重新确认。"))
+        }
 
         let destination = pluginFileURL(for: package.manifest.id)
         let existed = fileManager.fileExists(atPath: destination.path)
@@ -219,7 +237,7 @@ public final class PluginStore {
 
     /// 只读取并校验，不写入磁盘。用于导入前询问用户是否覆盖已存在的插件。
     public func inspect(from url: URL) throws -> Inspection {
-        let (package, _) = try loadPackage(at: url)
+        let (package, data) = try loadPackage(at: url)
 
         let importedURL = pluginFileURL(for: package.manifest.id)
         let importedExists = fileManager.fileExists(atPath: importedURL.path)
@@ -232,12 +250,20 @@ public final class PluginStore {
             : nil
         let existing: Inspection.Existing? = importedExists ? .imported : nil
 
+        let previous = importedExists ? storedManifest(at: importedURL) : nil
         return Inspection(
             id: package.manifest.id,
             name: package.manifest.displayName,
             version: package.manifest.version,
             existingVersion: existingVersion,
-            existing: existing
+            existing: existing,
+            author: package.manifest.author,
+            permissions: package.manifest.permissions.sorted(),
+            network: (package.manifest.network ?? []).sorted(),
+            websiteHosts: package.manifest.match.hosts.sorted(),
+            previousPermissions: previous?.permissions.sorted(),
+            previousNetwork: previous.map { ($0.network ?? []).sorted() },
+            contentDigest: Self.digest(data)
         )
     }
 
@@ -306,6 +332,17 @@ public final class PluginStore {
     /// 本地插件仅支持加密格式，不读取或迁移旧版明文文件。
     private func readStoredPlugin(at url: URL) throws -> Data {
         try PluginCipher.decrypt(readPluginData(at: url))
+    }
+
+    private static func digest(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func storedManifest(at url: URL) -> PluginManifest? {
+        guard let data = try? readStoredPlugin(at: url),
+              let text = String(data: data, encoding: .utf8),
+              let package = try? PluginPackage(text: text) else { return nil }
+        return package.manifest
     }
 
     private func installedVersion(at url: URL) -> String? {
@@ -394,19 +431,19 @@ public final class PluginStore {
 
     /// 重新显示全部包内插件：打开总开关并清掉逐个删除的记录。
     public func restoreBundledPlugins() {
-        UserDefaults.standard.set(true, forKey: bundledEnabledKey)
-        UserDefaults.standard.removeObject(forKey: hiddenBundledKey)
+        defaults.set(true, forKey: bundledEnabledKey)
+        defaults.removeObject(forKey: hiddenBundledKey)
         LogStore.shared.info("bundled plugins restored")
     }
 
     private func hideBundledPlugin(_ identifier: String) {
         var hidden = hiddenBundledIDs
         guard hidden.insert(identifier).inserted else { return }
-        UserDefaults.standard.set(hidden.sorted(), forKey: hiddenBundledKey)
+        defaults.set(hidden.sorted(), forKey: hiddenBundledKey)
     }
 
     private var hiddenBundledIDs: Set<String> {
-        Set(UserDefaults.standard.stringArray(forKey: hiddenBundledKey) ?? [])
+        Set(defaults.stringArray(forKey: hiddenBundledKey) ?? [])
     }
 
     /// 当前实际参与解析的包内插件。

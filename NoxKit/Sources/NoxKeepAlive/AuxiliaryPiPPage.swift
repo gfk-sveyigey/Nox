@@ -28,6 +28,8 @@ enum AuxiliaryPiPPage {
           let width = 320;
           let height = 180;
           let drawingStarted = false;
+          let disposed = false;
+          let drawRequest = null;
           let autoCloseDelay = 1;
           let autoCloseTimer = null;
           let startCheckTimer = null;
@@ -108,6 +110,7 @@ enum AuxiliaryPiPPage {
           }
 
           function didStartPiP() {
+            if (disposed) { closePiP(); return; }
             diagnose("确认进入 PiP");
             if (pipStarted) return;
             pipStarted = true;
@@ -135,7 +138,7 @@ enum AuxiliaryPiPPage {
           }
 
           function draw() {
-            if (!ctx) return;
+            if (!ctx || disposed) return;
             const w = canvas.width;
             const h = canvas.height;
             ctx.fillStyle = '#080b12';
@@ -160,7 +163,7 @@ enum AuxiliaryPiPPage {
             ctx.font = `600 ${Math.max(10, scale * 0.12)}px -apple-system, sans-serif`;
             ctx.fillText('NOX', cx, cy);
             frame += 1;
-            requestAnimationFrame(draw);
+            drawRequest = requestAnimationFrame(draw);
           }
 
           function setVideoSize(w, h) {
@@ -172,7 +175,7 @@ enum AuxiliaryPiPPage {
             canvas.height = Math.round(height * pixelScale);
             if (!drawingStarted) {
               drawingStarted = true;
-              requestAnimationFrame(draw);
+              drawRequest = requestAnimationFrame(draw);
             }
             send(`视频源尺寸：${width} × ${height}`);
             diagnose("视频尺寸已更新");
@@ -204,6 +207,7 @@ enum AuxiliaryPiPPage {
           video.addEventListener('leavepictureinpicture', didStopPiP);
 
           function startPiP() {
+            if (disposed) return;
             diagnose('请求启动');
             if (pipStarted || startPending || isPiPActive()) return;
             clearTimers();
@@ -254,13 +258,17 @@ enum AuxiliaryPiPPage {
           window.startPiP = startPiP;
 
           window.configurePiP = (w, h, delay) => {
+            if (disposed) return;
             autoCloseDelay = Math.max(-1, Math.min(30, delay));
             diagnose("配置更新");
             if (width !== w || height !== h) setVideoSize(w, h);
           };
-          window.isPiPVideoReady = () => video.readyState >= 2 &&
+          window.isPiPVideoReady = () => !disposed && video.readyState >= 2 &&
             video.videoWidth === canvas.width && video.videoHeight === canvas.height;
           window.dispose = () => {
+            disposed = true;
+            if (drawRequest !== null) cancelAnimationFrame(drawRequest);
+            drawRequest = null;
             closePiP();
             if (video.srcObject) video.srcObject.getTracks().forEach(track => track.stop());
           };

@@ -2,87 +2,151 @@ import Foundation
 import WebKit
 import NoxCore
 
-/// 站点解析器需要的页面能力。用协议隔开，解析规则不必知道 WKWebView 的存在。
 @MainActor
 public protocol WebPageContext: AnyObject {
     var pageURL: URL? { get }
     var userAgent: String? { get }
-
-    /// 在页面里执行 JS
+    var isValid: Bool { get }
+    func validate() async throws
     func evaluate(_ script: String) async throws -> Any?
-
-    /// 在页面里执行一段**可返回 Promise** 的 JS 并等它完成。
-    ///
-    /// `evaluate` 走的是同步通道，拿到 Promise 只会得到空值（不能 await），
-    /// 像「在页面里 fetch 播放器脚本再解密」这种异步逻辑就必须用它。
     func evaluateAsync(_ body: String, arguments: [String: Any]) async throws -> Any?
-
-    /// 取与某个地址相关的 Cookie 头
     func cookieHeader(matching url: URL?) async -> String?
-
-    /// 页面标题
     func documentTitle() async -> String?
 }
 
+public extension WebPageContext {
+    var isValid: Bool { true }
+    func validate() async throws {
+        try Task.checkCancellation()
+        guard isValid else { throw CancellationError() }
+    }
+}
+
+/// A frozen document capability. No method silently follows the WebView to another page.
 @MainActor
 public final class WKWebPageContext: WebPageContext {
     private let webView: WKWebView
+    public let pageURL: URL?
+    public let userAgent: String?
+    private let state: PageBridgeState?
+    private let isCurrent: () -> Bool
+    private let credentialToken: UUID?
 
-    public init(webView: WKWebView) {
+    public init(webView: WKWebView, state: PageBridgeState? = nil, isCurrent: @escaping () -> Bool = { true }) {
         self.webView = webView
+        self.pageURL = webView.url
+        self.userAgent = webView.customUserAgent
+        self.state = state
+        self.isCurrent = isCurrent
+        self.credentialToken = CredentialCaptureFence.shared.captureToken()
     }
 
-    public var pageURL: URL? { webView.url }
-    public var userAgent: String? { webView.customUserAgent }
+    public var isValid: Bool {
+        guard let credentialToken else { return false }
+        return isCurrent() && webView.url == pageURL && CredentialCaptureFence.shared.isValid(credentialToken)
+    }
 
-    public func evaluate(_ script: String) async throws -> Any? {
-        do {
-            return try await webView.evaluateJavaScript(script)
-        } catch {
-            throw ParserError.scriptFailed(error.localizedDescription)
+    public func validate() async throws {
+        try Task.checkCancellation()
+        guard isValid else { throw CancellationError() }
+        if let state {
+            let live = try await webView.evaluateJavaScript("window.__noxPageState && window.__noxPageState()")
+            try Task.checkCancellation()
+            guard isValid, PageBridgeState(object: live) == state else { throw CancellationError() }
         }
     }
 
+    private var identityGuard: String {
+        guard state != nil else { return "" }
+        return """
+        const state = window.__noxPageState && window.__noxPageState();
+        if (!state || state.document !== __noxDocument || state.route !== __noxRoute || state.url !== __noxURL) {
+            throw new Error('Document expired');
+        }
+        """
+    }
+
+    public func evaluate(_ script: String) async throws -> Any? {
+        try await evaluateAsync("return (0, eval)(__noxScript)", arguments: ["__noxScript": script])
+    }
+
     public func evaluateAsync(_ body: String, arguments: [String: Any]) async throws -> Any? {
+        try await validate()
+        var inputs = arguments
+        if let state {
+            inputs["__noxDocument"] = state.document
+            inputs["__noxRoute"] = state.route
+            inputs["__noxURL"] = state.url.absoluteString
+        }
         do {
-            // .page 内容世界 = 页面主世界；不然读不到 ytcfg / 播放器脚本这些页面全局。
-            return try await webView.callAsyncJavaScript(
-                body,
-                arguments: arguments,
-                contentWorld: .page
-            )
-        } catch {
+            let result = try await webView.callAsyncJavaScript(identityGuard + "\n" + body, arguments: inputs, contentWorld: .page)
+            try await validate()
+            return result
+        } catch is CancellationError { throw CancellationError() }
+        catch {
+            guard isValid else { throw CancellationError() }
             throw ParserError.scriptFailed(error.localizedDescription)
         }
     }
 
     public func documentTitle() async -> String? {
-        (try? await webView.evaluateJavaScript("document.title")) as? String
+        (try? await evaluate("document.title")) as? String
     }
 
+    /// Plugins additionally check their manifest; the page capability only grants its own origin.
     public func cookieHeader(matching url: URL?) async -> String? {
+        guard let url, let source = pageURL, BrowserOrigin.isSame(source, url),
+              let token = CredentialCaptureFence.shared.captureToken() else { return nil }
+        do {
+            try await validate()
+            let cookies = await cookiesSnapshot()
+            try await validate()
+            guard CredentialCaptureFence.shared.isValid(token) else { return nil }
+            let value = cookies.filter { Self.matches($0, url: url) }
+                .sorted { $0.path.count > $1.path.count }
+                .map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
+            return value.isEmpty ? nil : value
+        } catch { return nil }
+    }
+
+    /// Reads only matching authorized targets into the transferable snapshot.
+    public func downloadCookies(for targets: [URL], allowedOrigins: [String], includesSubresources: Bool = false) async throws -> [DownloadCookie] {
+        guard let token = CredentialCaptureFence.shared.captureToken() else { throw CancellationError() }
+        try await validate()
+        let cookies = await cookiesSnapshot()
+        try await validate()
+        guard CredentialCaptureFence.shared.isValid(token) else { throw CancellationError() }
+        let targets = targets.filter { target in
+            guard let origin = DownloadRequestContext.origin(of: target) else { return false }
+            return allowedOrigins.contains(origin)
+        }
+        return cookies.filter { cookie in
+            targets.contains { target in
+                if !includesSubresources { return Self.matches(cookie, url: target) }
+                // HLS child paths are not known yet. Keep only this authorized
+                // origin's cookies, retaining path semantics for each later hop.
+                var probe = URLComponents(url: target, resolvingAgainstBaseURL: false)
+                probe?.path = cookie.path
+                return probe?.url.map { Self.matches(cookie, url: $0) } ?? false
+            }
+        }.map {
+            DownloadCookie(name: $0.name, value: $0.value, domain: $0.domain, path: $0.path,
+                           isSecure: $0.isSecure, isHTTPOnly: $0.isHTTPOnly,
+                           isHostOnly: !$0.domain.hasPrefix("."), expires: $0.expiresDate)
+        }
+    }
+
+    private func cookiesSnapshot() async -> [HTTPCookie] {
         await withCheckedContinuation { continuation in
-            webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { cookies in
-                let host = url?.host?.lowercased()
-                let path = url.map { $0.path.isEmpty ? "/" : $0.path } ?? "/"
-                let relevant = cookies.filter { cookie in
-                    guard let host else { return false }
-                    let domain = cookie.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
-                    let domainMatches = host == domain ||
-                        (cookie.domain.hasPrefix(".") && host.hasSuffix("." + domain))
-                    let pathMatches = path == cookie.path ||
-                        path.hasPrefix(cookie.path.hasSuffix("/") ? cookie.path : cookie.path + "/")
-                    return domainMatches && pathMatches &&
-                        (!cookie.isSecure || url?.scheme?.lowercased() == "https") &&
-                        (cookie.expiresDate.map { $0 > Date() } ?? true)
-                }.sorted { $0.path.count > $1.path.count }
-                let value = relevant.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
-                continuation.resume(returning: value.isEmpty ? nil : value)
+            webView.configuration.websiteDataStore.httpCookieStore.getAllCookies {
+                continuation.resume(returning: $0)
             }
         }
     }
+
+    private static func matches(_ cookie: HTTPCookie, url: URL) -> Bool {
+        DownloadCookie(name: cookie.name, value: cookie.value, domain: cookie.domain, path: cookie.path,
+                       isSecure: cookie.isSecure, isHTTPOnly: cookie.isHTTPOnly,
+                       isHostOnly: !cookie.domain.hasPrefix("."), expires: cookie.expiresDate).matches(url)
+    }
 }
-
-// MARK: - 站点解析器可复用的工具
-
-/// 带 Referer / Cookie / User-Agent 的请求，多数站点的清单请求都能直接用。

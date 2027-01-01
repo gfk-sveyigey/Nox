@@ -89,6 +89,12 @@ private struct DownloadActivitySummary: View {
                 .foregroundStyle(.white)
                 .lineLimit(1)
                 .truncationMode(.middle)
+            if let status = state.executionStatus {
+                Text(status)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .lineLimit(2)
+            }
 
             ProgressView(value: state.progress)
                 .progressViewStyle(.linear)
@@ -108,6 +114,7 @@ private struct DownloadActivitySummary: View {
                 if isStale {
                     Label("Update delayed", systemImage: "exclamationmark.circle")
                         .foregroundStyle(.orange)
+                    Text(state.updatedAt, style: .time)
                 } else if state.bytesPerSecond > 1 {
                     Text(speedText(state.bytesPerSecond))
                 } else if state.downloadingCount == 0 {

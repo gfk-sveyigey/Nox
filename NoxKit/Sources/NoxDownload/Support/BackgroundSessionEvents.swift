@@ -11,21 +11,20 @@ public final class BackgroundSessionEvents {
     public static let shared = BackgroundSessionEvents()
 
     private let lock = NSLock()
-    private var handlers: [String: () -> Void] = [:]
+    private var handlers: [String: [() -> Void]] = [:]
 
     private init() {}
 
     public func store(identifier: String, handler: @escaping () -> Void) {
         lock.lock()
-        let previous = handlers.updateValue(handler, forKey: identifier)
+        handlers[identifier, default: []].append(handler)
         lock.unlock()
-        previous?()
     }
 
     public func complete(identifier: String) {
         lock.lock()
-        let handler = handlers.removeValue(forKey: identifier)
+        let callbacks = handlers.removeValue(forKey: identifier) ?? []
         lock.unlock()
-        handler?()
+        DispatchQueue.main.async { callbacks.forEach { $0() } }
     }
 }

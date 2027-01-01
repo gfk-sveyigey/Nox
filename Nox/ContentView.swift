@@ -62,6 +62,7 @@ struct ContentView: View {
         // 浅色 / 深色 / 跟随系统
         .preferredColorScheme(appState.appearanceMode.colorScheme)
         .onAppear {
+            pluginImport.updateScenePhase(isActive: scenePhase == .active, isBackground: scenePhase == .background)
             prepareStartupIfNeeded()
 
             // 视图与 .alert 已经挂好，可以接收冷启动期间排队的文件打开了。
@@ -101,6 +102,7 @@ struct ContentView: View {
         }
         // 回到前台：重置速度采样（后台期间定时器不触发），并让后台保活自愈。
         .onChange(of: scenePhase) { _, phase in
+            pluginImport.updateScenePhase(isActive: phase == .active, isBackground: phase == .background)
             downloadManager.handleScenePhase(isActive: phase == .active, isBackground: phase == .background)
 
             if phase == .active {
@@ -140,9 +142,9 @@ struct ContentView: View {
                 )
             case .confirmation(let confirmation):
                 return Alert(
-                    title: Text(L("插件已存在")),
+                    title: Text(confirmation.title),
                     message: Text(confirmation.message),
-                    primaryButton: .default(Text(L("替换"))) {
+                    primaryButton: .default(Text(confirmation.confirmButtonTitle)) {
                         pluginImport.confirmImport(confirmation)
                     },
                     secondaryButton: .cancel(Text(L("取消"))) {

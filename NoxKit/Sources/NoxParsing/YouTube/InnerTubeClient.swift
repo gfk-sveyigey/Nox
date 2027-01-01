@@ -123,7 +123,7 @@ extension YouTubeParser {
             request.setValue(visitorData, forHTTPHeaderField: "X-Goog-Visitor-Id")
         }
         // 只有 WEB 客户端用浏览器 Cookie 认证：官方客户端走各自的凭证，混用反而可能被拒。
-        if isWeb, let cookie = await page.cookieHeader(matching: page.pageURL), !cookie.isEmpty {
+        if isWeb, let cookie = await page.cookieHeader(matching: endpoint), !cookie.isEmpty {
             request.setValue(cookie, forHTTPHeaderField: "Cookie")
 
             // 关键：带上 SAPISIDHASH。YouTube 的网页端 API 靠它确认请求来自已登录的网页；
@@ -150,13 +150,18 @@ extension YouTubeParser {
         guard let body = try? JSONSerialization.data(withJSONObject: payload) else { return nil }
         request.httpBody = body
 
-        guard let (data, response) = try? await URLSession.shared.data(for: request) else {
+        // This fixed API endpoint does not delegate credentials to redirects or
+        // the process-wide cookie jar. Signature handling remains unchanged.
+        request.httpShouldHandleCookies = false
+        do { try await page.validate() } catch { return nil }
+        guard let (data, response) = try? await BoundedHTTPHop(limit: 16 * 1024 * 1024).load(request) else {
             LogStore.shared.warning("youtube innertube " + profile.name + ": 请求失败")
             return nil
         }
 
-        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-            LogStore.shared.warning("youtube innertube " + profile.name + ": HTTP " + String(http.statusCode))
+        do { try await page.validate() } catch { return nil }
+        if !(200..<300).contains(response.statusCode) {
+            LogStore.shared.warning("youtube innertube " + profile.name + ": HTTP " + String(response.statusCode))
             return nil
         }
 

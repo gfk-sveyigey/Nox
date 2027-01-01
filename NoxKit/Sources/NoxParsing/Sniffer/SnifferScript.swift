@@ -19,8 +19,8 @@ public enum SnifferScript {
         return (try? String(contentsOf: url, encoding: .utf8)) ?? ""
     }
 
-    /// - `forMainFrameOnly: false` 让跨域 iframe 也注入 —— 它们各自把资源
-    ///   `postMessage` 上来，比浏览器里的 `@noframes` 覆盖面更大。
+    /// Main-frame injection binds candidates to a native-verified document.
+    /// Same-origin child frames remain discoverable through the DOM scanner.
     /// - `atDocumentStart` 是为了尽早挂上 XHR / fetch 钩子，否则页面在
     ///   `documentEnd` 之前发出的 m3u8 请求会被漏掉（DOM 扫描不受影响，
     ///   它由脚本内部的 `DOMContentLoaded` / `load` / 定时器触发）。
@@ -31,7 +31,7 @@ public enum SnifferScript {
         return WKUserScript(
             source: body,
             injectionTime: .atDocumentStart,
-            forMainFrameOnly: false
+            forMainFrameOnly: true
         )
     }
 }

@@ -3,9 +3,8 @@ import UniformTypeIdentifiers
 
 /// 从系统分享面板接收网页链接或插件文件。
 ///
-/// 插件文件会先写入 App Group 共享目录，再直接唤起宿主 App 自动导入。
-/// 即使系统拒绝 Share Extension 跳转，数据也已经保存，下次打开 Nox
-/// 时仍会导入。
+/// 插件逐件持久暂存并尝试交给 App Group；宿主成功导入回执才允许清理。
+/// Share extension 不能保证自动唤起 App，失败时展示手动进入与导出路径。
 final class ShareViewController: UIViewController {
     private enum SharedPayload {
         case web(URL)
@@ -24,37 +23,53 @@ final class ShareViewController: UIViewController {
 
     private var hasStarted = false
     private var hasFinished = false
+    private var transferURLs: [URL] = []
+    private var transferResults: [URL: String] = [:]
+    private var acknowledgedTransfers = Set<URL>()
+    private var unreadableProviders: [Int: String] = [:]
+    private var loadedProviderIndices = Set<Int>()
+    private var receiptTask: Task<Void, Never>?
+    private let actionsStack = UIStackView()
 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
-
-        spinner.translatesAutoresizingMaskIntoConstraints = false
         spinner.startAnimating()
-
-        statusLabel.translatesAutoresizingMaskIntoConstraints = false
-        statusLabel.text = NSLocalizedString("正在打开 Nox…", comment: "Share extension opening status")
+        statusLabel.text = NSLocalizedString("正在读取分享内容…", comment: "Reading share")
         statusLabel.font = .preferredFont(forTextStyle: .body)
         statusLabel.textColor = .label
         statusLabel.textAlignment = .center
         statusLabel.numberOfLines = 0
-
-        view.addSubview(spinner)
-        view.addSubview(statusLabel)
-
+        actionsStack.axis = .vertical
+        actionsStack.spacing = 10
+        let scroll = UIScrollView()
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        let content = UIStackView(arrangedSubviews: [spinner, statusLabel, actionsStack])
+        content.axis = .vertical
+        content.spacing = 16
+        content.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(scroll)
+        scroll.addSubview(content)
         NSLayoutConstraint.activate([
-            spinner.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            spinner.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: -16),
-            statusLabel.topAnchor.constraint(equalTo: spinner.bottomAnchor, constant: 12),
-            statusLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 24),
-            statusLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -24)
+            scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            content.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 32),
+            content.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -24),
+            content.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 24),
+            content.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -24),
+            content.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -48)
         ])
     }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
 
-        guard !hasStarted else { return }
+        guard !hasStarted else {
+            refreshReceipts()
+            return
+        }
         hasStarted = true
 
         // 读取附件 / 打开宿主 App 都可能卡住。加一个总超时，避免扩展一直
@@ -138,23 +153,51 @@ final class ShareViewController: UIViewController {
     }
 
     /// 分享面板可能把 `.nxp` 提供成文件 URL、自定义 UTI 或纯文本。
-    /// 优先看文件名后缀；没有文件名时再用插件头兜底，普通网页文本不会被误判。
+    /// 只按文件名或提供方声明运输；内容检查和安装属于宿主导入域。
     private func loadPluginData(from providers: [NSItemProvider], completion: @escaping ([Data]?) -> Void) {
-        var results: [Data] = []
-        func next(_ index: Int) {
-            guard index < providers.count else { completion(results.isEmpty ? nil : results); return }
-            let provider = providers[index]
+        let candidates = providers.enumerated().filter { !loadedProviderIndices.contains($0.offset) }
+        guard !candidates.isEmpty else { completion(nil); return }
+        var results: [Int: Data] = [:]
+        var remaining = candidates.count
+        for (index, provider) in candidates {
+            var resolved = false
+            // Collection and timeout resolution are serialized on the main
+            // queue. A stalled provider cannot discard other readable items.
+            func resolve(_ data: Data?) {
+                DispatchQueue.main.async {
+                    guard !resolved else { return }
+                    resolved = true
+                    if let data {
+                        results[index] = data
+                        self.loadedProviderIndices.insert(index)
+                        self.unreadableProviders.removeValue(forKey: index)
+                    } else if provider.hasItemConformingToTypeIdentifier(Self.pluginTypeIdentifier)
+                        || provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
+                        || self.isPluginName(provider.suggestedName) {
+                        self.unreadableProviders[index] = provider.suggestedName ?? "附件 \(index + 1)"
+                    }
+                    remaining -= 1
+                    if remaining == 0 {
+                        let ordered = results.keys.sorted().compactMap { results[$0] }
+                        completion(ordered.isEmpty ? nil : ordered)
+                    }
+                }
+            }
             let types = [Self.pluginTypeIdentifier, UTType.fileURL.identifier, UTType.data.identifier, UTType.plainText.identifier].filter { provider.hasItemConformingToTypeIdentifier($0) }
             func attempt(_ i: Int) {
-                guard i < types.count else { self.loadFileRepresentationData(from: provider) { data in if let data { results.append(data) }; next(index + 1) }; return }
+                guard i < types.count else {
+                    self.loadFileRepresentationData(from: provider, completion: resolve)
+                    return
+                }
                 provider.loadItem(forTypeIdentifier: types[i], options: nil) { [weak self] item, _ in
-                    guard let self else { next(index + 1); return }
-                    if let data = self.pluginData(from: item, provider: provider) { results.append(data); next(index + 1) } else { attempt(i + 1) }
+                    guard let self else { resolve(nil); return }
+                    if let item, let data = self.pluginData(from: item, provider: provider) { resolve(data) }
+                    else { attempt(i + 1) }
                 }
             }
             attempt(0)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { resolve(nil) }
         }
-        next(0)
     }
 
     /// 一些文件提供方（iCloud Drive、第三方网盘）只通过
@@ -186,8 +229,7 @@ final class ShareViewController: UIViewController {
                 completion(nil)
                 return
             }
-            // 临时副本不一定保留原文件名，用插件头再确认一次，避免把
-            // 普通文件当成插件交给宿主 App。
+            // 临时副本不一定保留原文件名，优先使用提供方声明。
             guard provider.hasItemConformingToTypeIdentifier(Self.pluginTypeIdentifier) || self.isPluginName(provider.suggestedName) || self.isPluginName(url.lastPathComponent) else {
                 completion(nil)
                 return
@@ -230,6 +272,9 @@ final class ShareViewController: UIViewController {
     /// 只在提供方明确给出 `public.file-url` 时才认定是“文件”，避免把
     /// 网页链接的 suggestedName（例如 example.com）误判成文件。
     private func sharedFileKind(_ providers: [NSItemProvider]) -> SharedFileKind? {
+        if providers.contains(where: {
+            $0.hasItemConformingToTypeIdentifier(Self.pluginTypeIdentifier) || isPluginName($0.suggestedName)
+        }) { return .plugin }
         for provider in providers
         where provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
             if let name = provider.suggestedName, isPluginName(name) {
@@ -464,231 +509,180 @@ final class ShareViewController: UIViewController {
             return
         }
 
-        openNoxURL(noxURL) { [weak self] in
-            self?.showFailure(copying: pageURL)
-        }
-    }
-
-    // MARK: - 插件导入
-
-    /// 分享扩展先把插件写进 App Group 收件箱，再直接唤起宿主 App。
-    /// 这样即使系统拒绝跳转，插件也不会丢；下次打开 Nox 仍会自动导入。
-    private func importAndOpenHostApp(_ data: [Data]) {
-        statusLabel.text = NSLocalizedString("正在打开 Nox…", comment: "Share extension opening status")
-
-        let stored = data.compactMap { SharedPluginInbox.store($0) }
-        if !stored.isEmpty {
-            NSLog(
-                "NoxShare: plugin saved to shared inbox %@ (%ld bytes)",
-                stored.count
+        requestHostOpen(noxURL) { [weak self] accepted in
+            self?.showFailure(
+                title: accepted ? NSLocalizedString("打开请求已提交", comment: "URL request accepted") : nil,
+                message: NSLocalizedString("分享扩展无法保证自动打开 Nox。链接已复制；请手动打开 Nox 并粘贴，或点重试。", comment: "Manual web handoff"),
+                copying: pageURL
             )
-            openPluginImportURL { [weak self] in
-                self?.showSavedMessage()
+        }
+    }
+
+    // MARK: - Durable per-item plugin transport
+
+    private func importAndOpenHostApp(_ data: [Data]) {
+        for (index, bytes) in data.enumerated() {
+            do {
+                _ = try SharedPluginInbox.stageForRetry(bytes)
+            } catch {
+                // Preserve bytes in memory too if persistent staging itself failed.
+                unstagedPayloads.append((index + 1, bytes))
             }
-            return
         }
-
-        NSLog("NoxShare: shared inbox unavailable, falling back to URL payload")
-        if let first = data.first { openHostAppForPluginViaURL(first) }
+        transferURLs = SharedPluginInbox.pendingRetryURLs()
+        attemptTransfers()
     }
 
-    private func openPluginImportURL(onFailure: @escaping () -> Void) {
-        guard let url = URL(string: "nox://import-plugin") else {
-            onFailure()
-            return
+    private var unstagedPayloads: [(Int, Data)] = []
+
+    private func attemptTransfers() {
+        let retrying = unstagedPayloads
+        unstagedPayloads.removeAll()
+        for (index, bytes) in retrying {
+            do { _ = try SharedPluginInbox.stageForRetry(bytes) }
+            catch { unstagedPayloads.append((index, bytes)) }
         }
-        openNoxURL(url, onFailure: onFailure)
+        transferURLs = SharedPluginInbox.pendingRetryURLs()
+        refreshReceipts()
+        for url in transferURLs where !acknowledgedTransfers.contains(url) {
+            do {
+                let bytes = try Data(contentsOf: url)
+                guard let identity = UUID(uuidString: url.deletingPathExtension().lastPathComponent) else { continue }
+                _ = try SharedPluginInbox.store(bytes, identity: identity)
+                transferResults[url] = NSLocalizedString("已保存，等待 Nox 确认导入", comment: "Waiting for host receipt")
+            } catch {
+                transferResults[url] = NSLocalizedString("共享保存失败；原内容已保留，可重试或导出", comment: "Retained transport failure")
+                NSLog("NoxShare: transfer %@ failed: %@", url.lastPathComponent, error.localizedDescription)
+            }
+        }
+        showTransferStatus()
+        guard transferURLs.contains(where: { !acknowledgedTransfers.contains($0) }),
+              SharedPluginInbox.directoryURL != nil, let url = URL(string: "nox://import-plugin") else { return }
+        requestHostOpen(url) { [weak self] _ in
+            // Even a true result is only a URL-open result, never an import receipt.
+            self?.showTransferStatus()
+            self?.observeReceiptsBriefly()
+        }
     }
 
-    private func openHostAppForPluginViaURL(_ data: Data) {
-        // 没有 App Group 时退回旧方案：压缩后塞进 URL。
-        // 自定义 URL 太长会被系统拒绝打开。
-        var payload = data
-        var compressed = false
-        if let packed = try? (data as NSData).compressed(using: .zlib) as Data,
-           packed.count < data.count {
-            payload = packed
-            compressed = true
+    private func refreshReceipts() {
+        for url in transferURLs where SharedPluginInbox.hostAcknowledged(url) {
+            acknowledgedTransfers.insert(url)
+            transferResults[url] = NSLocalizedString("Nox 已确认导入", comment: "Host acknowledged import")
+            do { try SharedPluginInbox.removeAcknowledgedRetry(url) }
+            catch { NSLog("NoxShare: acknowledged retry cleanup failed: %@", error.localizedDescription) }
         }
+        if !transferURLs.isEmpty { showTransferStatus() }
+    }
 
-        let encoded = payload.base64EncodedString()
-            .replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "=", with: "")
-
-        var components = URLComponents()
-        components.scheme = "nox"
-        components.host = "import-plugin"
-        var items = [URLQueryItem(name: "data", value: encoded)]
-        if compressed {
-            items.append(URLQueryItem(name: "compressed", value: "1"))
+    private func observeReceiptsBriefly() {
+        receiptTask?.cancel()
+        receiptTask = Task { @MainActor [weak self] in
+            for _ in 0..<10 {
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                guard let self, !self.hasFinished else { return }
+                self.refreshReceipts()
+            }
         }
-        components.queryItems = items
+    }
 
-        guard let noxURL = components.url,
-              noxURL.absoluteString.utf8.count <= 180_000
-        else {
-            NSLog("NoxShare: import url too long")
-            showPluginFailure()
-            return
+    private func showTransferStatus() {
+        spinner.stopAnimating()
+        statusLabel.isHidden = false
+        let results = transferURLs.enumerated().map { index, url in
+            "插件 \(index + 1)：\(transferResults[url] ?? NSLocalizedString("内容已保留，尚未交付", comment: "Retained pending bytes"))"
         }
-
-        NSLog(
-            "NoxShare: import url %d bytes (compressed=%@)",
-            noxURL.absoluteString.utf8.count,
-            compressed ? "yes" : "no"
-        )
-
-        openNoxURL(noxURL) { [weak self] in
-            self?.showPluginFailure()
+        let unsaved = unstagedPayloads.map { "附件 \($0.0)：本地保存失败，bytes 仍在本次分享中，可重试或导出" }
+        statusLabel.text = (results + unsaved + [
+            unreadableProviders.isEmpty ? "" : "以下附件未能读取，请返回来源或重新读取：" + unreadableProviders.keys.sorted().compactMap { unreadableProviders[$0] }.joined(separator: "、"),
+            unstagedPayloads.isEmpty ? "" : "有 \(unstagedPayloads.count) 个附件尚未持久保存，请先重试或导出。",
+            NSLocalizedString("请手动打开 Nox，在导入提示中确认；未确认的内容会保留，您也可以导出全部待处理插件后从 Nox 手动导入。", comment: "Manual plugin handoff")
+        ]).filter { !$0.isEmpty }.joined(separator: "\n")
+        actionsStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        addAction("重试保存并请求打开 Nox") { [weak self] in self?.attemptTransfers() }
+        if !unreadableProviders.isEmpty {
+            addAction("重新读取分享附件") { [weak self] in
+                guard let self else { return }
+                self.unreadableProviders.removeAll()
+                self.loadSharedPayload { payload in
+                    if let payload, case .plugin(let bytes) = payload { self.importAndOpenHostApp(bytes) }
+                    else { self.showTransferStatus() }
+                }
+            }
         }
+        addAction("导出待处理插件文件…") { [weak self] in self?.exportPendingTransfers() }
+        addAction(unstagedPayloads.isEmpty ? "完成（保留未确认内容）" : "返回分享来源（未保存内容将丢失）") { [weak self] in
+            self?.finish()
+        }
+    }
+
+    private func addAction(_ title: String, action: @escaping () -> Void) {
+        let button = UIButton(type: .system)
+        button.setTitle(NSLocalizedString(title, comment: "Share transport action"), for: .normal)
+        button.addAction(UIAction { _ in action() }, for: .touchUpInside)
+        actionsStack.addArrangedSubview(button)
+    }
+
+    private func exportPendingTransfers() {
+        // Export every pending item, including bytes whose first write failed.
+        var urls = SharedPluginInbox.pendingRetryURLs()
+        for (index, bytes) in unstagedPayloads {
+            let url = FileManager.default.temporaryDirectory
+                .appendingPathComponent("NoxPlugin-\(index)-\(UUID().uuidString).nxp")
+            do { try bytes.write(to: url, options: .atomic); urls.append(url) }
+            catch {
+                statusLabel.text = (statusLabel.text ?? "") + "\n附件 \(index)：导出暂存失败，请重试或返回来源重新分享。"
+                NSLog("NoxShare: export staging failed: %@", error.localizedDescription)
+            }
+        }
+        guard !urls.isEmpty else { return }
+        // Copying to a user-chosen location does not acknowledge host installation.
+        present(UIDocumentPickerViewController(forExporting: urls, asCopy: true), animated: true)
+    }
+
+    /// This is the extension-safe API. Apple's documented supported iOS extension
+    /// points are Today and iMessage; Share callers must expect false or no result.
+    private func requestHostOpen(_ url: URL, completion: @escaping (Bool) -> Void) {
+        guard let extensionContext else { completion(false); return }
+        var resolved = false
+        func resolve(_ accepted: Bool) {
+            guard !resolved else { return }
+            resolved = true
+            completion(accepted)
+        }
+        extensionContext.open(url) { accepted in
+            DispatchQueue.main.async { resolve(accepted) }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { resolve(false) }
     }
 
     private func showPluginFailure() {
-        showFailure(
-            message: NSLocalizedString(
-                "插件分享失败。请打开 Nox，在「设置 → 解析来源」中手动导入。",
-                comment: "Share extension plugin import fallback"
-            )
-        )
+        showFailure(message: NSLocalizedString("插件读取失败。请从来源重新分享 .nxp 文件，或在 Nox 设置中手动导入。", comment: "Plugin read failure"))
     }
 
-    private func showSavedMessage() {
-        showFailure(
-            title: NSLocalizedString("已保存到 Nox", comment: "Share extension saved title"),
-            message: NSLocalizedString(
-                "插件已保存。打开 Nox 后会自动导入。",
-                comment: "Share extension saved message"
-            )
-        )
-    }
-
-    private func openNoxURL(_ url: URL, onFailure: @escaping () -> Void) {
-        NSLog("NoxShare: opening host app via %@", url.host ?? "?")
-
-        // Share Extension 官方不支持 extensionContext.open。实际能稳定唤起
-        // 宿主 App 的方式是从 responder chain 里找到 UIApplication，再调用
-        // UIApplication.open(_:options:completionHandler:)。iOS 18 起旧的
-        // openURL: 已被系统拦截（会打印 BUG IN CLIENT OF UIKIT 并返回 NO）。
-        if openUsingResponderChain(url, onFailure: onFailure) {
-            return
-        }
-
-        openUsingExtensionContext(url, onFailure: onFailure)
-    }
-
-    /// 返回 true 表示已经在 responder chain 里找到 UIApplication 并发起了打开。
-    private func openUsingResponderChain(
-        _ url: URL,
-        onFailure: @escaping () -> Void
-    ) -> Bool {
-        var responder: UIResponder? = self
-
-        while let current = responder {
-            guard let application = current as? UIApplication else {
-                responder = current.next
-                continue
-            }
-
-            NSLog("NoxShare: found UIApplication in responder chain")
-
-            // 这里不能再用旧版 openURL:。iOS 18 起 UIKit 会拦截它并打印
-            // “BUG IN CLIENT OF UIKIT”，然后强制返回 NO，表现就是
-            // 分享面板一直停在转圈，宿主 App 永远不出现。
-            application.open(url, options: [:], completionHandler: nil)
-            NSLog("NoxShare: UIApplication.open invoked")
-            finishAfterHostLaunch()
-            return true
-        }
-
-        NSLog("NoxShare: no UIApplication in responder chain")
-        return false
-    }
-
-    private func openUsingExtensionContext(
-        _ url: URL,
-        onFailure: @escaping () -> Void
-    ) {
-        guard let extensionContext else {
-            onFailure()
-            return
-        }
-
-        var resolved = false
-        func resolve(opened: Bool) {
-            guard !resolved else { return }
-            resolved = true
-
-            if opened {
-                NSLog("NoxShare: extensionContext.open succeeded")
-                finishAfterHostLaunch()
-            } else {
-                NSLog("NoxShare: extensionContext.open failed")
-                onFailure()
-            }
-        }
-
-        extensionContext.open(url) { opened in
-            DispatchQueue.main.async {
-                resolve(opened: opened)
-            }
-        }
-
-        // 少数系统版本上 open 的 completion 可能永远不回调。
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
-            guard !resolved else { return }
-            resolved = true
-            NSLog("NoxShare: extensionContext.open timed out")
-            onFailure()
-        }
-    }
-
-    /// 不要立刻 completeRequest：个别系统版本会抢在宿主 App 真正收到
-    /// URL 之前收掉扩展进程。
-    private func finishAfterHostLaunch() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
-            self?.finish()
-        }
-    }
-
-    private func showFailure(
-        title: String? = nil,
-        message: String? = nil,
-        copying pageURL: URL? = nil
-    ) {
+    private func showFailure(title: String? = nil, message: String? = nil, copying pageURL: URL? = nil) {
         guard !hasFinished else { return }
-
         spinner.stopAnimating()
         statusLabel.isHidden = true
-
-        if let pageURL {
-            UIPasteboard.general.string = pageURL.absoluteString
-        }
-
-        let message = message ?? (pageURL == nil
-            ? NSLocalizedString("未能从分享内容中读取网页链接。", comment: "Share extension no URL")
-            : NSLocalizedString(
-                "链接已复制。请打开 Nox，在地址栏中粘贴并访问。",
-                comment: "Share extension manual fallback"
-            ))
-
+        if let pageURL { UIPasteboard.general.string = pageURL.absoluteString }
         let alert = UIAlertController(
-            title: title ?? NSLocalizedString("无法打开 Nox", comment: "Share extension failure title"),
-            message: message,
+            title: title ?? NSLocalizedString("请手动打开 Nox", comment: "Manual open title"),
+            message: message ?? NSLocalizedString("未能读取分享链接。请返回来源重试，或打开 Nox 后粘贴网页地址。", comment: "Unreadable share"),
             preferredStyle: .alert
         )
-        alert.addAction(UIAlertAction(
-            title: NSLocalizedString("完成", comment: "Share extension failure dismiss"),
-            style: .default
-        ) { [weak self] _ in
-            self?.finish()
-        })
+        if let pageURL {
+            alert.addAction(UIAlertAction(title: NSLocalizedString("重试", comment: "Retry URL"), style: .default) { [weak self] _ in
+                self?.openHostApp(with: pageURL)
+            })
+        }
+        alert.addAction(UIAlertAction(title: NSLocalizedString("完成", comment: "Finish share"), style: .cancel) { [weak self] _ in self?.finish() })
         present(alert, animated: true)
     }
 
     private func finish() {
         guard !hasFinished else { return }
         hasFinished = true
+        receiptTask?.cancel()
         extensionContext?.completeRequest(returningItems: nil, completionHandler: nil)
     }
 }

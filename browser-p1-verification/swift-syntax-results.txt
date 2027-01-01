@@ -1,0 +1,1 @@
+Parsed 59 Swift source files; syntax error nodes: 0. This is not Swift typechecking or an Apple build.

@@ -115,8 +115,16 @@ extension DownloadManager {
             // 已下载分片留在磁盘上，回前台后从断点继续。
             if store.keepAliveMode == .foregroundOnly {
                 pauseForForegroundOnly()
+            } else if store.keepAliveMode == .off {
+                // Authentication-scoped redirects require the foreground delegate. Do not claim
+                // background URLSession execution for those requests in system-download mode.
+                for record in store.downloads where activeIDs.contains(record.id) && requestContext(for: record).requiresRedirectFiltering {
+                    foregroundPausedIDs.insert(record.id)
+                    performPause(record, errorMessage: L("This scoped download resumes in the foreground."))
+                }
             } else if store.keepAliveMode.startsKeepAlive,
-                      keepAlive.currentMode == .off,
+                      !keepAlive.executionState.isPending,
+                      keepAlive.executionState.phase != .running,
                       hasActiveDownloads {
                 pauseForKeepAliveInterruption()
             }

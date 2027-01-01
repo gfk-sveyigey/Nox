@@ -2,6 +2,7 @@ import Combine
 import Foundation
 import UIKit
 import NoxCore
+import NoxActivity
 
 /// 统一接收系统交给 App 的 URL。
 ///
@@ -19,12 +20,16 @@ final class IncomingURLCenter: ObservableObject {
 
     @Published private(set) var pendingURL: URL?
 
-    private var lastKey = ""
-    private var lastTime = Date.distantPast
+    private var recentURLs: [String: Date] = [:]
+    private var deferredURLs: [URL] = []
     private var isUIReady = false
     private var deferredFileURLs: [URL] = []
+    private var deferredFileErrors: [Error] = []
+    private let applicationIsActive: @MainActor () -> Bool
 
-    private init() {}
+    init(applicationIsActive: @escaping @MainActor () -> Bool = { UIApplication.shared.applicationState == .active }) {
+        self.applicationIsActive = applicationIsActive
+    }
 
     func submit(_ url: URL, source: String = "app") {
         LogStore.shared.info("incoming url (\(source)): \(Self.describe(url))")
@@ -36,20 +41,29 @@ final class IncomingURLCenter: ObservableObject {
 
         let key = url.absoluteString
         let now = Date()
-        if key == lastKey, now.timeIntervalSince(lastTime) < 2 {
+        recentURLs = recentURLs.filter { now.timeIntervalSince($0.value) < 2 }
+        if recentURLs[key] != nil {
             LogStore.shared.info("incoming url duplicate ignored (\(source))")
             return
         }
 
-        lastKey = key
-        lastTime = now
-        pendingURL = url
+        recentURLs[key] = now
+        if pendingURL == nil {
+            pendingURL = url
+        } else if !deferredURLs.contains(url) {
+            deferredURLs.append(url)
+        }
     }
 
     /// 只在仍是同一个 URL 时清空，避免把紧接着到达的新 URL 一起吞掉。
     func consume(_ url: URL) {
         guard pendingURL == url else { return }
         pendingURL = nil
+        // Publish each queued link on its own turn so SwiftUI observes it.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.pendingURL == nil, !self.deferredURLs.isEmpty else { return }
+            self.pendingURL = self.deferredURLs.removeFirst()
+        }
     }
 
     /// `ContentView` 首次渲染完成后调用。此前的文件打开先排队，
@@ -68,27 +82,19 @@ final class IncomingURLCenter: ObservableObject {
     }
 
     private func enqueueFileImport(_ url: URL) {
-        let path = url.standardizedFileURL.path
-        guard !deferredFileURLs.contains(where: {
-            $0.standardizedFileURL.path == path
-        }) else { return }
-
-        // Files.app may provide a security-scoped URL whose access expires before
-        // the UI is ready. Copy it while the open-url callback still owns access.
-        // The importer then reads a stable private copy from tmp.
-        let accessed = url.startAccessingSecurityScopedResource()
-        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-        var queuedURL = url
         do {
-            let copy = FileManager.default.temporaryDirectory
-                .appendingPathComponent("nox-plugin-\(UUID().uuidString)-\(url.lastPathComponent)")
-            try FileManager.default.copyItem(at: url, to: copy)
-            queuedURL = copy
+            let managedURL = try SharedPluginInbox.stageIncomingFile(at: url)
+            guard !deferredFileURLs.contains(managedURL) else { return }
+            deferredFileURLs.append(managedURL)
+        } catch PluginTransferStore.TransferError.alreadyImported {
+            LogStore.shared.info("duplicate file event already acknowledged: \(url.lastPathComponent)")
+            return
         } catch {
-            LogStore.shared.warning("file open copy failed; keeping original URL: \(error.localizedDescription)")
+            // Never hand an external source to a cleanup-owning importer. A
+            // failed copy is reported and can be retried from Files.
+            LogStore.shared.warning("file open staging failed: \(error.localizedDescription)")
+            deferredFileErrors.append(error)
         }
-
-        deferredFileURLs.append(queuedURL)
         LogStore.shared.info("file open queued: \(url.lastPathComponent)")
         deliverDeferredFileImports()
     }
@@ -96,9 +102,15 @@ final class IncomingURLCenter: ObservableObject {
     private func deliverDeferredFileImports() {
         guard
             isUIReady,
-            UIApplication.shared.applicationState == .active,
-            !deferredFileURLs.isEmpty
+            applicationIsActive()
         else { return }
+
+        if deferredFileURLs.isEmpty, let error = deferredFileErrors.first,
+           PluginImportCoordinator.shared.prompt == nil {
+            deferredFileErrors.removeFirst()
+            PluginImportCoordinator.shared.report(error)
+            return
+        }
 
         let urls = deferredFileURLs
         deferredFileURLs.removeAll()

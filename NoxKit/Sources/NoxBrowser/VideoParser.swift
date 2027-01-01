@@ -40,6 +40,8 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
     /// 最近一次主框架导航的目标地址，供失败后的「重试」使用。
     public private(set) var lastLoadURL: URL?
 
+    public var credentialGenerationProvider: (() -> UUID?)?
+
     public let downloadRequests = PassthroughSubject<BrowserDownloadRequest, Never>()
     public let downloadErrors = PassthroughSubject<String, Never>()
     var pendingWebDownloads: [ObjectIdentifier: BrowserDownloadContext] = [:]
@@ -54,7 +56,90 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
     private let pageLoadingBridge: PageLoadingBridge
     private let sites: SiteAvailabilityProviding
     private let registry: VideoSiteParserRegistry
-    private var parseCache: (url: URL, parserID: String, video: ParsedVideo)?
+    private var parseCache: (generation: UUID, rules: String, video: ParsedVideo)?
+    private let pageIdentity = PageOperationIdentity()
+    @Published public private(set) var documentID = UUID()
+    private var documentState: PageBridgeState?
+    private var documentSuspended = false
+    private var needsCaptureReset = false
+    private var parseTask: Task<ParsedVideo, Error>?
+    private var parseTaskID: UUID?
+    private var ruleSubscription: AnyCancellable?
+    private var credentialSubscription: AnyCancellable?
+    private var lastRuleSignature = ""
+    private var activeNavigation: WKNavigation?
+
+    private var ruleSignature: String {
+        "\(registry.revision):\(sites.siteAvailabilityRevision):" + registry.parsers.map {
+            "\($0.identifier)@\($0.pluginVersion ?? "builtin"):\(sites.isSiteEnabled($0.identifier))"
+        }.joined(separator: "|")
+    }
+
+    public func isCurrentDocument(_ id: UUID) -> Bool {
+        pageIdentity.isCurrent(id) && !needsCaptureReset && !documentSuspended && !isLoading && loadErrorMessage == nil
+            && lastRuleSignature == ruleSignature && documentState?.url == webView.url
+    }
+
+    private func invalidateDocument() {
+        parseTask?.cancel()
+        parseTask = nil
+        parseTaskID = nil
+        parseCache = nil
+        documentID = pageIdentity.invalidate()
+        SnifferBridge.shared.bind(webView: webView, documentID: documentID, state: documentState) { [weak self] id in
+            self?.isCurrentDocument(id) == true
+        }
+    }
+
+    public func suspendDocument() {
+        documentSuspended = true
+        documentState = nil
+        invalidateDocument()
+    }
+
+    @discardableResult
+    func synchronizeDocument() async throws -> PageBridgeState {
+        let source = webView
+        let generation = documentID
+        let script = needsCaptureReset
+            ? "window.__noxInvalidateCapture && window.__noxInvalidateCapture()"
+            : "window.__noxPageState && window.__noxPageState()"
+        let raw = try await source.evaluateJavaScript(script)
+        try pageIdentity.check(generation)
+        needsCaptureReset = false
+        guard source === webView, !documentSuspended, !isLoading,
+              let live = PageBridgeState(object: raw), live.url == source.url else { throw CancellationError() }
+        if live != documentState {
+            documentState = live
+            invalidateDocument()
+            currentURL = live.url
+            pageMatchesRule = activeParser(for: live.url) != nil
+        }
+        return live
+    }
+
+    private func makePageContext(state: PageBridgeState, generation: UUID) -> WKWebPageContext {
+        WKWebPageContext(webView: webView, state: state) { [weak self] in
+            self?.isCurrentDocument(generation) == true
+        }
+    }
+
+    func receivePageState(_ state: PageBridgeState, from source: WKWebView) {
+        Task { @MainActor [weak self, weak source] in
+            guard let self, let source, source === self.webView,
+                  !self.needsCaptureReset, !self.documentSuspended, !self.isLoading else { return }
+            let raw = try? await source.evaluateJavaScript("window.__noxPageState && window.__noxPageState()")
+            guard source === self.webView, !self.needsCaptureReset,
+                  !self.documentSuspended, !self.isLoading, self.loadErrorMessage == nil,
+                  let live = PageBridgeState(object: raw), live == state, live.url == source.url else { return }
+            if self.documentState != live {
+                self.documentState = live
+                self.invalidateDocument()
+            }
+            self.currentURL = live.url
+            self.pageMatchesRule = self.loadErrorMessage == nil && self.activeParser(for: live.url) != nil
+        }
+    }
     private struct LoadFailure {
         let url: URL
         let message: String
@@ -69,17 +154,21 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
     public init(
         sites: SiteAvailabilityProviding,
         registry: VideoSiteParserRegistry? = nil,
-        desktopMode: Bool = false
+        desktopMode: Bool = false,
+        websiteDataStore: WKWebsiteDataStore? = nil
     ) {
         self.sites = sites
         self.registry = registry ?? .shared
 
         let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .default()
+        configuration.websiteDataStore = websiteDataStore ?? .default()
         configuration.allowsInlineMediaPlayback = true
         configuration.defaultWebpagePreferences.preferredContentMode = .mobile
 
-        // 嗅探脚本：跨域 iframe 也会注入，各自 postMessage 上来
+        configuration.userContentController.addUserScript(WKUserScript(
+            source: PageDocumentScript.source, injectionTime: .atDocumentStart, forMainFrameOnly: true
+        ))
+        // Candidate collection is bound to a verified main-frame document.
         if let script = SnifferScript.userScript() {
             configuration.userContentController.addUserScript(script)
         }
@@ -108,16 +197,28 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
 
         pageURLBridge.isCurrentWebView = { [weak self] in self?.webView === $0 }
         pageLoadingBridge.isCurrentWebView = { [weak self] in self?.webView === $0 }
-        pageURLBridge.onURLChange = { [weak self] url in
-            guard let self, self.loadErrorMessage == nil else { return }
-            self.currentURL = url
-            self.parseCache = nil
+        documentID = pageIdentity.generation
+        lastRuleSignature = ruleSignature
+        pageURLBridge.onStateChange = { [weak self] state, source in
+            self?.receivePageState(state, from: source)
         }
         pageLoadingBridge.onLoadingChange = { [weak self] loading in
-            guard let self, self.loadErrorMessage == nil else { return }
+            guard let self, self.loadErrorMessage == nil, !self.documentSuspended else { return }
             self.isSameDocumentLoading = loading
         }
+        ruleSubscription = self.registry.$revision.dropFirst().sink { [weak self] _ in
+            guard let self else { return }
+            self.needsCaptureReset = true
+            self.invalidateDocument()
+            // Published emits before storing revision. Updating on the next actor
+            // turn records the completed mutation; invalidation itself is immediate.
+            Task { @MainActor [weak self] in self?.refreshSiteRules() }
+        }
 
+        credentialSubscription = CredentialCaptureFence.shared.invalidations.sink { [weak self] _ in
+            self?.needsCaptureReset = true
+            self?.invalidateDocument()
+        }
         configureBrowser(desktopMode: desktopMode)
     }
 
@@ -152,6 +253,7 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
 
     /// A new WebView discards the document and back-forward history, not cookies.
     public func resetBrowser(desktopMode: Bool) {
+        suspendDocument()
         let old = webView
         old.navigationDelegate = nil
         old.uiDelegate = nil
@@ -170,7 +272,8 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
         progressObservation?.invalidate()
         webView = WKWebView(frame: .zero, configuration: old.configuration)
         configureBrowser(desktopMode: desktopMode)
-        SnifferBridge.shared.reset()
+        documentState = nil
+        invalidateDocument()
         isLoading = false
         pageReady = false
         pageMatchesRule = false
@@ -192,11 +295,15 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
         webView.configuration.defaultWebpagePreferences.preferredContentMode = enabled ? .desktop : .mobile
         guard webView.customUserAgent != agent else { return }
         webView.customUserAgent = agent
-        if reload, webView.url != nil { webView.reload() }
+        if reload, webView.url != nil {
+            documentState = nil
+            invalidateDocument()
+            webView.reload()
+        }
     }
 
     public var browserWebView: WKWebView { webView }
-    public var canParseCurrentPage: Bool { pageReady && pageMatchesRule && !isLoading }
+    public var canParseCurrentPage: Bool { !documentSuspended && pageReady && pageMatchesRule && !isLoading }
 
     /// 当前页面命中的站点名（仅当该站点开关为开启时）
     public var currentSiteName: String? { activeParser(for: webView.url)?.displayName }
@@ -219,8 +326,11 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
     }
 
     public func load(_ url: URL) {
+        documentSuspended = false
+        documentState = nil
+        needsCaptureReset = false
+        invalidateDocument()
         failureNavigation = nil
-        SnifferBridge.shared.reset()
         isLoading = true
         pageReady = false
         loadErrorMessage = nil
@@ -248,56 +358,98 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
 
     /// 站点列表或开关发生变化后，重新计算当前页面是否可解析。
     public func refreshSiteRules() {
+        let next = ruleSignature
+        if next != lastRuleSignature {
+            lastRuleSignature = next
+            needsCaptureReset = true
+            invalidateDocument()
+            if pageReady { Task { @MainActor [weak self] in _ = await self?.rescanPage() } }
+        }
         pageMatchesRule = loadErrorMessage == nil && activeParser(for: webView.url) != nil
     }
 
     public func parseCurrentPage(forceRefresh: Bool = false) async throws -> ParsedVideo {
-        guard canParseCurrentPage else {
-            if !pageMatchesRule { throw ParserError.unsupportedURL }
-            throw ParserError.pageLoadFailed(L("页面尚未加载完成。"))
-        }
-
-        guard let pageURL = webView.url else { throw ParserError.invalidURL }
-        guard let siteParser = activeParser(for: pageURL) else {
-            throw ParserError.unsupportedURL
-        }
-
-        if !forceRefresh,
-           let cached = parseCache,
-           cached.url == pageURL,
-           cached.parserID == siteParser.identifier {
+        refreshSiteRules()
+        guard canParseCurrentPage else { throw ParserError.unsupportedURL }
+        let state = try await synchronizeDocument()
+        let pageURL = state.url
+        let generation = documentID
+        let rules = ruleSignature
+        if forceRefresh { parseCache = nil }
+        guard let siteParser = activeParser(for: pageURL) else { throw ParserError.unsupportedURL }
+        if !forceRefresh, let cached = parseCache, cached.generation == generation, cached.rules == rules {
             return cached.video
         }
-
-        let page = WKWebPageContext(webView: webView)
-        let parsed = try await siteParser.parse(page: page)
-        let variants = parsed.map { variant in
-            var metadata = variant.metadata ?? DownloadMetadata()
-            metadata.originalPageURL = pageURL
-            metadata.parserName = siteParser.displayName
-            return VideoVariant(id: variant.id, quality: variant.quality, format: variant.format,
-                                url: variant.url, metadata: metadata, suggestedTitle: variant.suggestedTitle)
+        parseTask?.cancel()
+        let taskID = UUID()
+        parseTaskID = taskID
+        let page = makePageContext(state: state, generation: generation)
+        let task = Task { @MainActor [weak self] () async throws -> ParsedVideo in
+            try await page.validate()
+            let parsed = try await siteParser.parse(page: page)
+            try await page.validate()
+            let variants = parsed.map { variant in
+                var metadata = variant.metadata ?? DownloadMetadata()
+                metadata.originalPageURL = pageURL
+                metadata.parserName = siteParser.displayName
+                return VideoVariant(id: variant.id, quality: variant.quality, format: variant.format,
+                                    url: variant.url, metadata: metadata, suggestedTitle: variant.suggestedTitle,
+                                    sourceDocumentID: generation)
+            }
+            let pageTitle = await page.documentTitle() ?? pageURL.host ?? "Video"
+            try await page.validate()
+            guard let self, self.isCurrentDocument(generation), self.ruleSignature == rules,
+                  self.parseTaskID == taskID else { throw CancellationError() }
+            let title = variants.compactMap(\.suggestedTitle).first(where: { !$0.isEmpty }) ?? pageTitle
+            let result = ParsedVideo(title: title, pageURL: pageURL, variants: variants, sourceDocumentID: generation)
+            self.parseCache = (generation: generation, rules: rules, video: result)
+            return result
         }
-
-        let pageTitle = await page.documentTitle() ?? pageURL.host ?? "Video"
-        let title = variants.compactMap(\.suggestedTitle).first(where: { !$0.isEmpty }) ?? pageTitle
-        let result = ParsedVideo(title: title, pageURL: pageURL, variants: variants)
-        parseCache = (url: pageURL, parserID: siteParser.identifier, video: result)
-        LogStore.shared.info("parsed \(variants.count) variant(s) on \(pageURL.absoluteString)")
-        return result
+        parseTask = task
+        defer {
+            if parseTaskID == taskID { parseTask = nil; parseTaskID = nil }
+        }
+        return try await withTaskCancellationHandler(operation: {
+            try await task.value
+        }, onCancel: { task.cancel() })
     }
 
-    /// 供下载请求复用：当前页面的 Cookie 头。
-    public func cookieHeaderForCurrentPage() async -> String? {
-        await WKWebPageContext(webView: webView).cookieHeader(matching: webView.url)
+    public func validateDocument(_ expected: UUID) async throws {
+        guard isCurrentDocument(expected) else { throw CancellationError() }
+        let state = try await synchronizeDocument()
+        guard isCurrentDocument(expected) else { throw CancellationError() }
+        try await makePageContext(state: state, generation: expected).validate()
+    }
+
+    /// The caller captures the download credential generation before entering here.
+    public func requestContext(for targets: [URL], documentID expected: UUID,
+                               credentialGeneration: UUID, cookieOrigins: [String]? = nil,
+                               requestHeaders: [String: String] = [:], includesSubresources: Bool = false) async throws -> DownloadRequestContext {
+        guard isCurrentDocument(expected), let fence = CredentialCaptureFence.shared.captureToken() else {
+            throw CancellationError()
+        }
+        let state = try await synchronizeDocument()
+        guard isCurrentDocument(expected), CredentialCaptureFence.shared.isValid(fence) else { throw CancellationError() }
+        let page = makePageContext(state: state, generation: expected)
+        let sourceOrigin = page.pageURL.flatMap { DownloadRequestContext.origin(of: $0) }
+        let origins = cookieOrigins ?? sourceOrigin.map { [$0] } ?? []
+        let cookies = try await page.downloadCookies(for: targets, allowedOrigins: origins, includesSubresources: includesSubresources)
+        try await page.validate()
+        guard CredentialCaptureFence.shared.isValid(fence), isCurrentDocument(expected) else { throw CancellationError() }
+        var safe = requestHeaders.filter { ["user-agent", "accept", "accept-language"].contains($0.key.lowercased()) }
+        if !safe.keys.contains(where: { $0.lowercased() == "user-agent" }), let ua = page.userAgent { safe["User-Agent"] = ua }
+        let headers = safe.map { DownloadScopedHeader(name: $0.key, value: $0.value, allowedOrigins: []) }
+        return DownloadRequestContext(sourcePageURL: page.pageURL, headers: headers, cookies: cookies,
+                                      credentialGeneration: credentialGeneration, cookieAllowedOrigins: origins)
     }
 
     /// 让页面里的嗅探脚本立刻重扫一遍（对应原脚本的「重新扫描」按钮）。
     /// 返回本次新上报的条数。
     @discardableResult
     public func rescanPage(deep: Bool = true) async -> Int {
-        let script = "window.__MS_SNIFF__ ? window.__MS_SNIFF__(\(deep)) : 0"
-        let value = try? await webView.evaluateJavaScript(script)
+        guard let state = try? await synchronizeDocument() else { return 0 }
+        let page = makePageContext(state: state, generation: documentID)
+        let value = try? await page.evaluate("window.__MS_SNIFF__ ? window.__MS_SNIFF__(\(deep)) : 0")
         return (value as? Int) ?? 0
     }
 
@@ -391,7 +543,12 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
     }
 
     public func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-        SnifferBridge.shared.reset()
+        guard self.webView === webView else { return }
+        activeNavigation = navigation
+        needsCaptureReset = false
+        documentSuspended = false
+        documentState = nil
+        invalidateDocument()
         isLoading = true
         pageReady = false
         parseCache = nil
@@ -406,11 +563,15 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
 
     /// 提交文档时同步历史项的失败状态，前进 / 后退同样经过此处。
     public func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        guard self.webView === webView, navigation === activeNavigation else { return }
+        documentState = nil
+        invalidateDocument()
         webView.alpha = 1
         restoreCurrentDocumentState(for: navigation)
     }
 
     public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard self.webView === webView, navigation === activeNavigation, !documentSuspended else { return }
         webView.alpha = 1
         isLoading = false
         isUserInitiatedLoad = false
@@ -418,6 +579,11 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
         restoreCurrentDocumentState(for: navigation)
         pageReady = loadErrorMessage == nil
         failureNavigation = nil
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            _ = try? await self.synchronizeDocument()
+            _ = await self.rescanPage()
+        }
 
         // 新导航会丢弃前进历史，随之释放对应的失败记录。
         let history = webView.backForwardList
@@ -448,10 +614,16 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
     }
 
     public func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        guard self.webView === webView, navigation === activeNavigation else { return }
+        documentState = nil
+        invalidateDocument()
         recordLoadFailure(error)
     }
 
     public func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        guard self.webView === webView, navigation === activeNavigation else { return }
+        documentState = nil
+        invalidateDocument()
         recordLoadFailure(error)
     }
 
@@ -502,6 +674,8 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
 
     /// 使用失败地址提交可进入导航历史的 HTML 文档。
     private func renderFailureDocument(_ failure: LoadFailure) {
+        documentState = nil
+        invalidateDocument()
         let title = htmlEscaped(L("无法打开该网页"))
         let address = htmlEscaped(failure.url.absoluteString)
         let message = htmlEscaped(failure.message)

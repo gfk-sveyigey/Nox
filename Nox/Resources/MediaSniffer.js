@@ -9,8 +9,7 @@
  *   - 新增：结果经 window.webkit.messageHandlers.noxSniffer 回传原生
  *
  * 与浏览器版的差异：
- *   - 不判断 window.top，配合 WKUserScript(forMainFrameOnly: false) 在跨域
- *     iframe 中同样运行并上报（浏览器 @noframes 做不到）
+ *   - 主 frame 注入并按原生验证的文档/路由归属上报；仅递归可访问的同源 frame
  *   - 网络结果按 LRU 上限缓存，避免长会话内存膨胀
  *   - 不下载、不解密：m3u8 的抓取/解密/合并交给原生 HLSDownloader
  */
@@ -167,6 +166,7 @@
             bridge.postMessage({
                 type: 'resources',
                 pageURL: location.href,
+                state: window.__noxPageState && window.__noxPageState(),
                 frame: window.top !== window.self,
                 items: items
             });
@@ -497,6 +497,12 @@
             });
         } catch (e) {}
     }
+
+    window.addEventListener('noxdocumentchange', function () {
+        pending.length = 0;
+        seen = Object.create(null);
+        seenOrder.length = 0;
+    });
 
     // ------------------------------------------------------------- 入口
 
