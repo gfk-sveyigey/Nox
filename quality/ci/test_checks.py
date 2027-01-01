@@ -374,7 +374,7 @@ class SimulatorReadinessTests(unittest.TestCase):
         return [args for args in self.calls if args[0] == "xcodebuild" and args[-1] == "test"]
 
     def run_ci(self, boots, *, state="Booted", available=True, health=(0, "system = {\n\ttype = system\n}\n"),
-               created=CREATED, apple_status=0, runtimes=None, delete_status=0):
+               created=CREATED, apple_status=0, runtimes=None, delete_status=0, device_configuration=None):
         self.invocations += 1
         self.evidence = self.root / ("evidence-" + str(self.invocations))
         self.evidence.mkdir()
@@ -421,6 +421,12 @@ class SimulatorReadinessTests(unittest.TestCase):
                     return 0, json.dumps({"project": {"schemes": ["NoxRegressionTests"], "targets": TARGETS}}), ""
                 if "-showdestinations" in args:
                     return 0, "\n".join(live), ""
+                if "-showBuildSettings" in args:
+                    return 0, json.dumps([{"target": target, "buildSettings": {"CODE_SIGNING_ALLOWED": "NO",
+                        "CODE_SIGNING_REQUIRED": "NO", "CODE_SIGN_IDENTITY": "", "DEVELOPMENT_TEAM": ""}}
+                        for target in ("Nox", "NoxShare", "NoxLiveActivity")]), ""
+                if args[-1] == "build":
+                    return 0, "Synthetic device build response; no Apple execution.\n", ""
                 if args[-1] == "test":
                     return apple_status, "Synthetic xcodebuild response; no Apple execution.\n", ""
             if args[:2] == ["xcrun", "xcresulttool"]:
@@ -450,6 +456,30 @@ class SimulatorReadinessTests(unittest.TestCase):
                 mock.patch.object(nox_ci.subprocess, "Popen", side_effect=popen), \
                 redirect_stdout(self.console), redirect_stderr(self.console):
             nox_ci.main()
+            if device_configuration:
+                (self.evidence / "context.json").write_text(json.dumps({"version": "1.2.3", "build_number": "7", "configuration": device_configuration}))
+                with mock.patch.object(sys, "argv", ["nox_ci.py", "build"]):
+                    nox_ci.main()
+
+    def test_active_arch_is_scoped_to_full_simulator_scheme_command(self):
+        for selected, configuration in zip(self.CREATED, ("Debug", "Release")):
+            with self.subTest(selected=selected, configuration=configuration):
+                self.run_ci([(0, self.HEALTHY_BOOT_LOG)], created=(selected,), device_configuration=configuration)
+                self.assertEqual(self.apple_test_commands(), [[
+                    "xcodebuild", "-project", str(self.root / "Nox.xcodeproj"), "-scheme", "NoxRegressionTests",
+                    "-configuration", "Debug", "-destination", "platform=iOS Simulator,id=" + selected,
+                    "-derivedDataPath", str(self.root / "build/TestDerivedData"),
+                    "-resultBundlePath", str(self.evidence / "NoxKitTests.xcresult"),
+                    "-parallel-testing-enabled", "NO", "ONLY_ACTIVE_ARCH=YES", "CODE_SIGNING_ALLOWED=NO",
+                    "CODE_SIGNING_REQUIRED=NO", "CODE_SIGN_IDENTITY=", "DEVELOPMENT_TEAM=", "test"]])
+                device = ["xcodebuild", "-project", "Nox.xcodeproj", "-scheme", "Nox", "-sdk", "iphoneos",
+                          "-configuration", configuration, "-destination", "generic/platform=iOS",
+                          "-derivedDataPath", str(self.root / "build/DerivedData"),
+                          "MARKETING_VERSION=1.2.3", "CURRENT_PROJECT_VERSION=7", "CODE_SIGNING_ALLOWED=NO",
+                          "CODE_SIGNING_REQUIRED=NO", "CODE_SIGN_IDENTITY=", "DEVELOPMENT_TEAM="]
+                self.assertEqual([args for args in self.calls if args[0] == "xcodebuild" and "-sdk" in args], [
+                    [*device, "-showBuildSettings", "-json"],
+                    [*device, "-resultBundlePath", str(self.evidence / "DeviceBuild.xcresult"), "build"]])
 
     def test_exit_zero_terminal_failure_blocks_the_production_test_entry(self):
         with self.assertRaisesRegex(ValueError, "Both dedicated Simulator readiness attempts failed"):

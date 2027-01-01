@@ -266,7 +266,7 @@ def tests(args):
         bundle = EVIDENCE / "NoxKitTests.xcresult"
         status, _ = command([*common, "-configuration", "Debug", "-destination", destination,
                          "-derivedDataPath", ROOT / "build/TestDerivedData", "-resultBundlePath", bundle,
-                         "-parallel-testing-enabled", "NO", *SIGNING, "test"], "apple-tests", ROOT, True)
+                         "-parallel-testing-enabled", "NO", "ONLY_ACTIVE_ARCH=YES", *SIGNING, "test"], "apple-tests", ROOT, True)
         save("test-execution.json", {"xcodebuild_exit_code": status, "scheme": args.scheme, "destination": destination,
                                   "result_bundle": "NoxKitTests.xcresult", "utc": now()})
         # Extraction is attempted after failed tests as well, so the diagnostic artifact retains the failures.
