@@ -7,12 +7,17 @@ enum HLSMediaValidation {
         guard !data.isEmpty else { throw DownloadRequestError.invalidMedia }
         let bytes = [UInt8](data)
         if !initialization && !fragmented {
-            guard bytes.count >= 188 * 3, bytes.count % 188 == 0,
-                  stride(from: 0, to: bytes.count, by: 188).allSatisfy({
-                      bytes[$0] == 0x47 && bytes[$0 + 1] & 0x80 == 0 &&
-                      bytes[$0 + 3] & 0x30 != 0 && bytes[$0 + 3] & 0xc0 == 0
-                  }) else {
+            guard bytes.count >= 188 * 3, bytes.count % 188 == 0 else {
                 throw DownloadRequestError.invalidMedia
+            }
+            for packetOffset in stride(from: 0, to: bytes.count, by: 188) {
+                guard bytes[packetOffset] == 0x47 else { throw DownloadRequestError.invalidMedia }
+                let transportError: UInt8 = bytes[packetOffset + 1] & 0x80
+                guard transportError == 0 else { throw DownloadRequestError.invalidMedia }
+                let adaptationControl: UInt8 = bytes[packetOffset + 3] & 0x30
+                guard adaptationControl != 0 else { throw DownloadRequestError.invalidMedia }
+                let scramblingControl: UInt8 = bytes[packetOffset + 3] & 0xc0
+                guard scramblingControl == 0 else { throw DownloadRequestError.invalidMedia }
             }
             return
         }
