@@ -359,6 +359,12 @@ class SimulatorReadinessTests(unittest.TestCase):
     DEVICE_TYPE = "com.apple.CoreSimulator.SimDeviceType.iPhone-17"
     PREEXISTING = "6021438A-F2FE-4FAB-8823-F0743BA54C91"
     CREATED = ("11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222")
+    DEVICE_LIST = ["xcrun", "simctl", "list", "devices", "--json"]
+
+    @classmethod
+    def initial_enumeration_timeout(cls, output=b"", stderr=b""):
+        # Run 53170453989/attempt 1: 60s, exit 124/timed_out, both outputs empty.
+        return subprocess.TimeoutExpired(cls.DEVICE_LIST, 60, output=output, stderr=stderr)
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="nox-simulator-replay-")
@@ -374,12 +380,13 @@ class SimulatorReadinessTests(unittest.TestCase):
         return [args for args in self.calls if args[0] == "xcodebuild" and args[-1] == "test"]
 
     def run_ci(self, boots, *, state="Booted", available=True, health=(0, "system = {\n\ttype = system\n}\n"),
-               created=CREATED, apple_status=0, runtimes=None, delete_status=0, device_configuration=None):
+               created=CREATED, apple_status=0, runtimes=None, delete_status=0, device_configuration=None, initial_devices=()):
         self.invocations += 1
         self.evidence = self.root / ("evidence-" + str(self.invocations))
         self.evidence.mkdir()
         (self.evidence / "quality-test-inventory.json").write_text(json.dumps([{"class": "FixtureTests", "method": "testRequired"}]))
-        self.calls, live, created_ids = [], [], []
+        self.calls, self.command_options, live, created_ids = [], [], [], []
+        initial_devices = list(initial_devices)
         runtime_data = runtimes if runtimes is not None else [{
             "identifier": self.RUNTIME, "isAvailable": True, "supportedDeviceTypes": [
                 {"identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro", "name": "iPad Pro"},
@@ -389,6 +396,11 @@ class SimulatorReadinessTests(unittest.TestCase):
             args = list(map(str, args))
             self.calls.append(args)
             if args[:4] == ["xcrun", "simctl", "list", "devices"]:
+                if not created_ids and initial_devices:
+                    result = initial_devices.pop(0)
+                    if isinstance(result, Exception):
+                        raise result
+                    return result
                 devices = [{"udid": self.PREEXISTING, "name": "Preinstalled iPhone", "state": "Booted", "isAvailable": True}]
                 devices += [{"udid": udid, "name": "Dedicated iPhone", "state": state, "isAvailable": available} for udid in live]
                 return 0, json.dumps({"devices": {self.RUNTIME: devices}}), ""
@@ -436,7 +448,8 @@ class SimulatorReadinessTests(unittest.TestCase):
                     return 0, json.dumps({"testNodes": [DeliveryGateTests.bundle(target, "FixtureTests", "testRequired") for target in TARGETS]}), ""
             self.fail("Unexpected external command: " + repr(args))
 
-        def run(args, **_):
+        def run(args, **options):
+            self.command_options.append({"argv": list(args), "timeout": options.get("timeout")})
             status, output, error = response(args)
             return subprocess.CompletedProcess(args, status, output, error)
 
@@ -481,6 +494,101 @@ class SimulatorReadinessTests(unittest.TestCase):
                     [*device, "-showBuildSettings", "-json"],
                     [*device, "-resultBundlePath", str(self.evidence / "DeviceBuild.xcresult"), "build"]])
 
+    def test_initial_enumeration_timeout_retries_once_and_preserves_both_results(self):
+        current = {"devices": {self.RUNTIME: [{"udid": self.PREEXISTING}]}}
+        self.run_ci([(0, self.HEALTHY_BOOT_LOG)], initial_devices=(
+            self.initial_enumeration_timeout(), (0, json.dumps(current), "")))
+        report = self.document("simulator-enumeration.json")
+        self.assertEqual(report["status"], "passed")
+        self.assertTrue(report["recovered"])
+        self.assertEqual(report["max_attempts"], 2)
+        self.assertEqual(report["authoritative_command"], "simulators-retry-command.json")
+        self.assertEqual([item["decision"] for item in report["attempts"]],
+                         ["retry_once_after_timeout", "accept_current_valid_enumeration"])
+        first, second = [self.document(name + "-command.json") for name in ("simulators", "simulators-retry")]
+        self.assertEqual((first["exit_code"], first["timed_out"], first["timeout_seconds"]), (124, True, 60))
+        self.assertEqual((second["exit_code"], second["timed_out"], second["timeout_seconds"]), (0, False, 60))
+        for name, facts, attempt in zip(("simulators", "simulators-retry"), (first, second), report["attempts"]):
+            self.assertEqual(facts["argv"], self.DEVICE_LIST)
+            self.assertEqual(attempt["finished_at_utc"], facts["utc"])
+            self.assertLessEqual(attempt["started_at_utc"], facts["utc"])
+            self.assertEqual(attempt["command_evidence"], name + "-command.json")
+            self.assertTrue((self.evidence / attempt["stdout"]).is_file())
+            self.assertTrue((self.evidence / attempt["stderr"]).is_file())
+        self.assertEqual((self.evidence / "simulators.stdout").read_bytes(), b"")
+        self.assertEqual((self.evidence / "simulators.stderr").read_bytes(), b"")
+        self.assertEqual(json.loads((self.evidence / "simulators-retry.stdout").read_text()), current)
+        self.assertEqual(self.document("simulators.json"), current)
+        self.assertEqual(self.calls[1:4], [self.DEVICE_LIST, self.DEVICE_LIST, ["xcrun", "simctl", "list", "runtimes", "--json"]])
+        self.assertEqual([item["timeout"] for item in self.command_options if item["argv"] == self.DEVICE_LIST], [60, 60, 60])
+        readiness = self.document("simulator-readiness.json")
+        self.assertTrue(readiness["attempts"][0]["bootstatus"]["accepted"])
+        self.assertEqual(readiness["attempts"][0]["health"]["exit_code"], 0)
+        self.assertIn("platform=iOS Simulator,id=" + self.CREATED[0], self.apple_test_commands()[0])
+
+    def test_initial_enumeration_recovery_exhaustion_blocks_before_device_ownership(self):
+        retries = [self.initial_enumeration_timeout(),
+                   self.initial_enumeration_timeout(b"retry partial\n", b"retry stalled\n"),
+                   (1, "retry failed\n", "retry error\n")]
+        for retry in retries:
+            with self.subTest(retry=retry), self.assertRaises(ValueError):
+                self.run_ci([], initial_devices=(self.initial_enumeration_timeout(), retry))
+            report = self.document("simulator-enumeration.json")
+            self.assertEqual(report["status"], "failed")
+            self.assertEqual([item["decision"] for item in report["attempts"]], ["retry_once_after_timeout", "fail"])
+            self.assertEqual([args for args in self.calls if args[:2] == ["xcrun", "simctl"]], [self.DEVICE_LIST] * 2)
+            self.assertEqual((self.evidence / "simulators.stdout").read_bytes(), b"")
+            self.assertEqual((self.evidence / "simulators.stderr").read_bytes(), b"")
+            expected = (retry.stdout or b"", retry.stderr or b"") if isinstance(retry, subprocess.TimeoutExpired) else (retry[1].encode(), retry[2].encode())
+            self.assertEqual(((self.evidence / "simulators-retry.stdout").read_bytes(),
+                              (self.evidence / "simulators-retry.stderr").read_bytes()), expected)
+            self.assertFalse((self.evidence / "simulators.json").exists())
+            self.assertFalse((self.evidence / "simulator-readiness.json").exists())
+            self.assertFalse((self.evidence / "test-execution.json").exists())
+            self.assertFalse(self.apple_test_commands())
+
+    def test_invalid_initial_enumeration_never_becomes_an_empty_or_cached_device_list(self):
+        invalid = ["", "not json", "null", "[]", "{}", '{"devices": []}',
+                   json.dumps({"devices": {self.RUNTIME: {}}}),
+                   *[json.dumps({"devices": {self.RUNTIME: [device]}}) for device in
+                     (None, {}, {"udid": 1}, {"udid": "not-a-uuid"})]]
+        for retrying in (False, True):
+            for output in invalid:
+                responses = ([self.initial_enumeration_timeout()] if retrying else []) + [(0, output, "")]
+                with self.subTest(retrying=retrying, output=output), self.assertRaises(ValueError):
+                    self.run_ci([], initial_devices=responses)
+                report = self.document("simulator-enumeration.json")
+                self.assertEqual(report["status"], "failed")
+                self.assertEqual(len(report["attempts"]), 2 if retrying else 1)
+                self.assertEqual(report["attempts"][-1]["decision"], "fail")
+                self.assertEqual([args for args in self.calls if args[:2] == ["xcrun", "simctl"]], [self.DEVICE_LIST] * len(responses))
+                self.assertFalse((self.evidence / "simulators.json").exists())
+                self.assertFalse((self.evidence / "simulator-readiness.json").exists())
+                self.assertFalse(self.apple_test_commands())
+
+    def test_initial_enumeration_non_timeout_failure_has_no_recovery(self):
+        for result in ((124, "", ""), (1, "", "list error\n"), FileNotFoundError("xcrun unavailable")):
+            with self.subTest(result=result), self.assertRaises((ValueError, OSError)):
+                self.run_ci([], initial_devices=(result,))
+            report = self.document("simulator-enumeration.json")
+            self.assertEqual(report["status"], "failed")
+            self.assertEqual(len(report["attempts"]), 1)
+            self.assertEqual(report["attempts"][0]["decision"], "fail")
+            self.assertEqual([args for args in self.calls if args[:2] == ["xcrun", "simctl"]], [self.DEVICE_LIST])
+            self.assertFalse(self.apple_test_commands())
+            self.assertFalse((self.evidence / "simulator-readiness.json").exists())
+
+    def test_recovered_initial_enumeration_still_requires_all_device_health_gates(self):
+        for boot, kwargs in ((self.FAILED_BOOT_LOG, {}), (self.HEALTHY_BOOT_LOG, {"health": (1, "")})):
+            with self.subTest(boot=boot, kwargs=kwargs), self.assertRaisesRegex(ValueError, "Both dedicated Simulator readiness attempts failed"):
+                self.run_ci([(0, boot)] * 2, initial_devices=(self.initial_enumeration_timeout(),), **kwargs)
+            self.assertEqual(self.document("simulator-enumeration.json")["status"], "passed")
+            readiness = self.document("simulator-readiness.json")
+            self.assertEqual(readiness["status"], "failed")
+            self.assertEqual(len(readiness["attempts"]), 2)
+            self.assertTrue(readiness["cleanup_complete"])
+            self.assertFalse(self.apple_test_commands())
+
     def test_exit_zero_terminal_failure_blocks_the_production_test_entry(self):
         with self.assertRaisesRegex(ValueError, "Both dedicated Simulator readiness attempts failed"):
             self.run_ci([(0, self.FAILED_BOOT_LOG)] * 2)
@@ -503,6 +611,9 @@ class SimulatorReadinessTests(unittest.TestCase):
         for log in (self.HEALTHY_BOOT_LOG, self.HEALTHY_BOOT_LOG.replace("\n", "\r\n")):
             with self.subTest(crlf="\r" in log):
                 self.run_ci([(0, log)])
+                enumeration = self.document("simulator-enumeration.json")
+                self.assertFalse(enumeration["recovered"])
+                self.assertEqual(len(enumeration["attempts"]), 1)
                 report = self.document("simulator-readiness.json")
                 self.assertEqual(report["selected_udid"], self.CREATED[0])
                 self.assertEqual(len(report["attempts"]), 1)

@@ -148,9 +148,49 @@ def bootstatus_facts(status, output):
             "accepted": status == 0 and not failed and finished and successful_terminal}
 
 
+def initial_simulator_devices():
+    # Only this initial read-only query gets one recovery opportunity. An empty
+    # timeout gives no basis for resetting services or touching existing devices.
+    enumeration = {"status": "enumerating", "max_attempts": 2, "timeout_seconds": 60, "attempts": [],
+                   "recovery_policy": "Retry only a confirmed initial command timeout, once; no service or device changes."}
+    for attempt, name in enumerate(("simulators", "simulators-retry"), 1):
+        record = {"attempt": attempt, "started_at_utc": now(), "decision": "pending",
+                  "command_evidence": name + "-command.json", "stdout": name + ".stdout", "stderr": name + ".stderr"}
+        enumeration["attempts"].append(record)
+        save("simulator-enumeration.json", enumeration)
+        try:
+            status, output = command(["xcrun", "simctl", "list", "devices", "--json"], name, timeout=60)
+            facts = read(name + "-command.json")
+            record.update(exit_code=status, timed_out=facts["timed_out"], finished_at_utc=facts["utc"])
+            if attempt == 1 and status == 124 and facts["timed_out"] is True:
+                record["decision"] = "retry_once_after_timeout"
+                enumeration["status"] = "retrying"
+                save("simulator-enumeration.json", enumeration)
+                continue
+            require(status == 0 and facts["timed_out"] is False, f"Command {name} failed with exit code {status}")
+            devices = json.loads(output)
+            require(isinstance(devices, dict) and isinstance(devices.get("devices"), dict),
+                    "Initial Simulator enumeration must contain a devices object")
+            for values in devices["devices"].values():
+                require(isinstance(values, list), "Initial Simulator runtime devices must be an array")
+                for device in values:
+                    require(isinstance(device, dict) and isinstance(device.get("udid"), str)
+                            and re.fullmatch(r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}", device["udid"]),
+                            "Initial Simulator device must have a valid identifier")
+        except (ValueError, OSError, KeyError) as error:
+            record.update(decision="fail", error=str(error), finished_at_utc=now())
+            enumeration.update(status="failed", error=str(error))
+            save("simulator-enumeration.json", enumeration)
+            raise
+        record["decision"] = "accept_current_valid_enumeration"
+        enumeration.update(status="passed", recovered=attempt == 2, authoritative_command=name + "-command.json")
+        save("simulator-enumeration.json", enumeration)
+        return devices
+
+
 @contextmanager
 def prepared_simulator(common, args):
-    devices = json.loads(checked_command(["xcrun", "simctl", "list", "devices", "--json"], "simulators", timeout=60))
+    devices = initial_simulator_devices()
     save("simulators.json", devices)
     preexisting = {device["udid"].upper() for values in devices.get("devices", {}).values() for device in values}
     runtimes = json.loads(checked_command(["xcrun", "simctl", "list", "runtimes", "--json"], "simulator-runtimes", timeout=60))
