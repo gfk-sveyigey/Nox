@@ -18,12 +18,21 @@ final class PluginImportCoordinator: ObservableObject {
     struct ImportConfirmation: Identifiable {
         typealias Item = PluginImportReview.Item
         let review: PluginImportReview
-        var id: UUID { review.id }
-        var items: [Item] { review.items }
+        let id: UUID
+        @MainActor var items: [Item] { review.items }
         let failures: [String]
         let message: String
         let title = L("信任并导入插件")
         let confirmButtonTitle = L("信任并导入")
+
+        // Capture the review identity on its actor for nonisolated Identifiable reads.
+        @MainActor
+        init(review: PluginImportReview, failures: [String], message: String) {
+            self.review = review
+            self.id = review.id
+            self.failures = failures
+            self.message = message
+        }
     }
 
     enum Prompt: Identifiable {
