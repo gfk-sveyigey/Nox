@@ -188,6 +188,76 @@ def initial_simulator_devices():
         return devices
 
 
+def simulator_destination_facts(output, udid):
+    section, matches = None, []
+    for line in output.splitlines():
+        heading = line.strip()
+        if heading.startswith('Available destinations for '):
+            section = "available"
+        elif heading.startswith('Ineligible destinations for '):
+            section = "ineligible"
+        elif heading.startswith('{'):
+            identifier = re.search(r"(?:\{|,)\s*id:\s*([^,}]+)", heading)
+            if identifier and identifier[1].strip().upper() == udid.upper():
+                platform = re.search(r"(?:\{|,)\s*platform:\s*([^,}]+)", heading)
+                matches.append({"section": section, "platform": platform[1].strip() if platform else None,
+                                "has_error": bool(re.search(r"(?:\{|,)\s*error:", heading)), "record": heading})
+    available = [item for item in matches if item["section"] == "available"
+                 and item["platform"] == "iOS Simulator" and not item["has_error"]]
+    return {"selected_udid": udid, "selected_uuid_mentioned": udid.upper() in output.upper(),
+            "matches": matches, "eligible": bool(available) and not any(item["section"] == "ineligible" for item in matches)}
+
+
+def simulator_test_command(common, destination):
+    return [*common, "-configuration", "Debug", "-destination", destination,
+            "-derivedDataPath", ROOT / "build/TestDerivedData", "-resultBundlePath", EVIDENCE / "NoxKitTests.xcresult",
+            "-parallel-testing-enabled", "NO", "ONLY_ACTIVE_ARCH=YES", *SIGNING, "test"]
+
+
+def simulator_destination_diagnostics(common, destination, udid, primary_error):
+    # Secondary observations never authorize testing after the original gate failed.
+    planned = simulator_test_command(common, destination)
+    aligned = planned[:-1]
+    for option in ("-destination", "-resultBundlePath"):
+        index = aligned.index(option)
+        del aligned[index:index + 2]
+    report = {"status": "collecting", "primary_error": primary_error, "selected_udid": udid,
+              "planned_test_argv": list(map(str, planned)), "DEVELOPER_DIR": os.environ.get("DEVELOPER_DIR"),
+              "xcodebuild_on_PATH": shutil.which("xcodebuild"), "xcrun_on_PATH": shutil.which("xcrun"),
+              "policy": "One bounded pass of read-only probes; never retry or replace the failed destination gate.",
+              "maximum_command_seconds": 180, "commands": []}
+    save("simulator-destination-diagnostics.json", report)
+    probes = [("destination-xcode-select", ["xcode-select", "-p"], 10),
+              ("destination-xcodebuild-path", ["xcrun", "--find", "xcodebuild"], 10),
+              ("destination-simctl-path", ["xcrun", "--find", "simctl"], 10),
+              ("destination-sdk-path", ["xcrun", "--sdk", "iphonesimulator", "--show-sdk-path"], 10),
+              ("destination-xcode-devices", ["xcrun", "xcdevice", "list", "--timeout", "10"], 20),
+              ("destination-aligned", [*aligned, "-showdestinations"], 60),
+              ("destination-build-settings", [*aligned, "-destination", destination, "-showBuildSettings", "-json"], 60)]
+    for name, argv, timeout in probes:
+        record = {"name": name, "command_evidence": name + "-command.json"}
+        try:
+            status, output = command(argv, name, timeout=timeout)
+            record.update(exit_code=status, timed_out=read(name + "-command.json")["timed_out"])
+            if name == "destination-aligned":
+                record["destination_facts"] = simulator_destination_facts(output, udid)
+            elif name == "destination-xcode-devices" and status == 0:
+                devices = json.loads(output)
+                record["selected_device_entries"] = [item for item in devices
+                    if isinstance(item, dict) and str(item.get("identifier", "")).upper() == udid.upper()]
+        except Exception as error:
+            # Diagnostic tool, parsing and evidence errors must not replace the first failure.
+            record["diagnostic_error"] = type(error).__name__ + ": " + str(error)
+            if not (EVIDENCE / (name + "-command.json")).exists():
+                save(name + "-command.json", {"argv": list(map(str, argv)), "cwd": str(ROOT), "exit_code": None,
+                                             "timeout_seconds": timeout, "timed_out": False, "utc": now(),
+                                             "error": record["diagnostic_error"]})
+        report["commands"].append(record)
+        save("simulator-destination-diagnostics.json", report)
+    report.update(status="complete", gate_remains_failed=True)
+    save("simulator-destination-diagnostics.json", report)
+
+
 @contextmanager
 def prepared_simulator(common, args):
     devices = initial_simulator_devices()
@@ -208,7 +278,9 @@ def prepared_simulator(common, args):
     _, _, _, runtime, device_type = sorted(candidates, key=lambda item: item[:3])[-1]
     reason = "Fresh dedicated device avoids preinstalled device migration state; latest available iOS 17+ runtime and supported iPhone type, ordered by version/name/identifier."
     save("simulator-selection.json", {"reason": reason, "runtime": runtime, "device_type": device_type})
-    readiness = {"status": "preparing", "max_attempts": 2, "selection_reason": reason, "attempts": []}
+    readiness = {"status": "preparing", "phase": "core_simulator", "core_simulator_status": "preparing",
+                 "scheme_destination": {"status": "not_checked"},
+                 "max_attempts": 2, "selection_reason": reason, "attempts": []}
     owned = {}
 
     def cleanup(udid):
@@ -269,11 +341,17 @@ def prepared_simulator(common, args):
                 break
             require(cleanup(udid), "Cannot remove failed dedicated Simulator; refusing replacement")
         require(selected is not None, "Both dedicated Simulator readiness attempts failed; see simulator-readiness.json")
-        readiness.update(status="ready", selected_udid=selected["udid"])
-        save("simulator-readiness.json", readiness)
         destination = "platform=iOS Simulator,id=" + selected["udid"]
+        readiness.update(core_simulator_status="ready", selected_udid=selected["udid"], phase="scheme_destination",
+                         scheme_destination={"status": "checking", "command_evidence": "test-destinations-command.json"})
+        save("simulator-readiness.json", readiness)
         available = checked_command([*common, "-showdestinations"], "test-destinations", timeout=60)
-        require(selected["udid"] in available, "Ready dedicated Simulator is not a destination for this scheme")
+        facts = simulator_destination_facts(available, selected["udid"])
+        readiness["scheme_destination"].update(facts)
+        require(facts["eligible"], "Ready dedicated Simulator is not a destination for this scheme")
+        readiness["scheme_destination"]["status"] = "passed"
+        readiness.update(status="ready", phase="prepared")
+        save("simulator-readiness.json", readiness)
         save("test-destination.json", {"scheme": args.scheme, "project": args.project, "runtime": runtime["identifier"],
                                        "device": selected["device_states"][0], "destination": destination,
                                        "selection_reason": reason, "readiness_evidence": "simulator-readiness.json"})
@@ -281,6 +359,19 @@ def prepared_simulator(common, args):
     except (ValueError, OSError) as error:
         if readiness["status"] != "ready":
             readiness.update(status="failed", error=str(error))
+            if readiness["phase"] == "scheme_destination":
+                readiness["scheme_destination"].update(status="failed", error=str(error))
+                save("simulator-readiness.json", readiness)
+                try:
+                    simulator_destination_diagnostics(common, destination, selected["udid"], str(error))
+                except Exception as diagnostic_error:
+                    readiness["diagnostics_error"] = type(diagnostic_error).__name__ + ": " + str(diagnostic_error)
+                    try:
+                        save("simulator-readiness.json", readiness)
+                    except OSError:
+                        pass
+            else:
+                readiness["core_simulator_status"] = "failed"
         raise
     finally:
         for udid in list(owned):
@@ -304,9 +395,7 @@ def tests(args):
     require(set(required_targets).issubset(project_info.get("targets", [])), "Actual project listing is missing a required regression target")
     with prepared_simulator(common, args) as destination:
         bundle = EVIDENCE / "NoxKitTests.xcresult"
-        status, _ = command([*common, "-configuration", "Debug", "-destination", destination,
-                         "-derivedDataPath", ROOT / "build/TestDerivedData", "-resultBundlePath", bundle,
-                         "-parallel-testing-enabled", "NO", "ONLY_ACTIVE_ARCH=YES", *SIGNING, "test"], "apple-tests", ROOT, True)
+        status, _ = command(simulator_test_command(common, destination), "apple-tests", ROOT, True)
         save("test-execution.json", {"xcodebuild_exit_code": status, "scheme": args.scheme, "destination": destination,
                                   "result_bundle": "NoxKitTests.xcresult", "utc": now()})
         # Extraction is attempted after failed tests as well, so the diagnostic artifact retains the failures.

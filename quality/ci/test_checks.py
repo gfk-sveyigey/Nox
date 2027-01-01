@@ -380,7 +380,8 @@ class SimulatorReadinessTests(unittest.TestCase):
         return [args for args in self.calls if args[0] == "xcodebuild" and args[-1] == "test"]
 
     def run_ci(self, boots, *, state="Booted", available=True, health=(0, "system = {\n\ttype = system\n}\n"),
-               created=CREATED, apple_status=0, runtimes=None, delete_status=0, device_configuration=None, initial_devices=()):
+               created=CREATED, apple_status=0, runtimes=None, delete_status=0, device_configuration=None, initial_devices=(),
+               destinations=None, diagnostic_results=None):
         self.invocations += 1
         self.evidence = self.root / ("evidence-" + str(self.invocations))
         self.evidence.mkdir()
@@ -392,9 +393,24 @@ class SimulatorReadinessTests(unittest.TestCase):
                 {"identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro", "name": "iPad Pro"},
                 {"identifier": self.DEVICE_TYPE, "name": "iPhone 17"}]}]
 
+        def probe(key, default):
+            result = (diagnostic_results or {}).get(key, default)
+            if isinstance(result, Exception):
+                raise result
+            return result
+
         def response(args):
             args = list(map(str, args))
             self.calls.append(args)
+            if args == ["xcode-select", "-p"]:
+                return probe("developer_directory", (0, "/Applications/FixtureXcode.app/Contents/Developer\n", ""))
+            if args[:2] == ["xcrun", "--find"]:
+                return probe(args[-1], (0, "/Applications/FixtureXcode.app/Contents/Developer/usr/bin/" + args[-1] + "\n", ""))
+            if args == ["xcrun", "--sdk", "iphonesimulator", "--show-sdk-path"]:
+                return probe("sdk_path", (0, "/Applications/FixtureXcode.app/iphonesimulator.sdk\n", ""))
+            if args[:3] == ["xcrun", "xcdevice", "list"]:
+                return probe("xcode_devices", (0, json.dumps([{"identifier": udid, "simulator": True,
+                    "available": True, "architecture": "arm64"} for udid in live]), ""))
             if args[:4] == ["xcrun", "simctl", "list", "devices"]:
                 if not created_ids and initial_devices:
                     result = initial_devices.pop(0)
@@ -432,8 +448,18 @@ class SimulatorReadinessTests(unittest.TestCase):
                 if "-list" in args:
                     return 0, json.dumps({"project": {"schemes": ["NoxRegressionTests"], "targets": TARGETS}}), ""
                 if "-showdestinations" in args:
-                    return 0, "\n".join(live), ""
+                    output = 'Available destinations for the "NoxRegressionTests" scheme:\n'
+                    output += "\n".join("{ platform:iOS Simulator, arch:arm64, id:" + udid + ", OS:26.5, name:Dedicated iPhone }" for udid in live)
+                    if "-configuration" in args:
+                        return probe("aligned_destinations", (0, output, ""))
+                    if isinstance(destinations, Exception):
+                        raise destinations
+                    return destinations if destinations is not None else (0, output, "")
                 if "-showBuildSettings" in args:
+                    if args[args.index("-scheme") + 1] == "NoxRegressionTests":
+                        return probe("build_settings", (0, json.dumps([{"target": target, "buildSettings": {
+                            "PLATFORM_NAME": "iphonesimulator", "SUPPORTED_PLATFORMS": "iphoneos iphonesimulator",
+                            "IPHONEOS_DEPLOYMENT_TARGET": "17.0", "ARCHS": "arm64"}} for target in TARGETS]), ""))
                     return 0, json.dumps([{"target": target, "buildSettings": {"CODE_SIGNING_ALLOWED": "NO",
                         "CODE_SIGNING_REQUIRED": "NO", "CODE_SIGN_IDENTITY": "", "DEVELOPMENT_TEAM": ""}}
                         for target in ("Nox", "NoxShare", "NoxLiveActivity")]), ""
@@ -615,6 +641,10 @@ class SimulatorReadinessTests(unittest.TestCase):
                 self.assertFalse(enumeration["recovered"])
                 self.assertEqual(len(enumeration["attempts"]), 1)
                 report = self.document("simulator-readiness.json")
+                self.assertEqual((report["status"], report["phase"], report["core_simulator_status"]), ("ready", "prepared", "ready"))
+                self.assertEqual(report["scheme_destination"]["status"], "passed")
+                self.assertTrue(report["scheme_destination"]["eligible"])
+                self.assertFalse((self.evidence / "simulator-destination-diagnostics.json").exists())
                 self.assertEqual(report["selected_udid"], self.CREATED[0])
                 self.assertEqual(len(report["attempts"]), 1)
                 self.assertTrue(report["cleanup_complete"])
@@ -624,6 +654,106 @@ class SimulatorReadinessTests(unittest.TestCase):
                 self.assertEqual(tests[0][tests[0].index("-destination") + 1], "platform=iOS Simulator,id=" + self.CREATED[0])
                 health = next(args for args in self.calls if args[:3] == ["xcrun", "simctl", "spawn"])
                 self.assertLess(self.calls.index(health), self.calls.index(tests[0]))
+
+    def test_missing_destination_keeps_failure_even_when_aligned_diagnostic_finds_it(self):
+        # Run 53207526708/attempt 1 showed this placeholder without concrete Simulators.
+        output = ('Available destinations for the "NoxRegressionTests" scheme:\n'
+                  '{ platform:iOS Simulator, id:dvtdevice-DVTiOSDeviceSimulatorPlaceholder-iphonesimulator:placeholder, name:Any iOS Simulator Device }\n')
+        with self.assertRaisesRegex(ValueError, "Ready dedicated Simulator is not a destination for this scheme"):
+            self.run_ci([(0, self.HEALTHY_BOOT_LOG)], destinations=(0, output, ""))
+        readiness = self.document("simulator-readiness.json")
+        self.assertEqual((readiness["status"], readiness["phase"], readiness["core_simulator_status"]),
+                         ("failed", "scheme_destination", "ready"))
+        self.assertEqual(readiness["scheme_destination"]["status"], "failed")
+        self.assertFalse(readiness["scheme_destination"]["eligible"])
+        self.assertEqual((self.evidence / "test-destinations.stdout").read_text(), output)
+        self.assertFalse(self.apple_test_commands())
+        self.assertFalse((self.evidence / "test-destination.json").exists())
+        report = self.document("simulator-destination-diagnostics.json")
+        self.assertEqual(report["primary_error"], readiness["error"])
+        self.assertTrue(report["gate_remains_failed"])
+        self.assertEqual(len(report["commands"]), 7)
+        facts = [self.document(item["command_evidence"]) for item in report["commands"]]
+        self.assertEqual(sum(item["timeout_seconds"] for item in facts), report["maximum_command_seconds"])
+        self.assertTrue(all(0 < item["timeout_seconds"] <= 60 for item in facts))
+        aligned = next(item for item in report["commands"] if item["name"] == "destination-aligned")
+        self.assertTrue(aligned["destination_facts"]["eligible"], "Later visibility is secondary evidence, never recovery")
+        expected = report["planned_test_argv"][:-1]
+        for option in ("-destination", "-resultBundlePath"):
+            index = expected.index(option)
+            del expected[index:index + 2]
+        actual = self.document("destination-aligned-command.json")["argv"]
+        self.assertEqual(actual, [*expected, "-showdestinations"])
+        self.assertNotIn("-sdk", actual)
+        settings = self.document("destination-build-settings-command.json")["argv"]
+        self.assertEqual(settings, [*expected, "-destination", "platform=iOS Simulator,id=" + self.CREATED[0], "-showBuildSettings", "-json"])
+        self.assertEqual(len([args for args in self.calls if "-showdestinations" in args]), 2)
+        self.assertEqual(len([args for args in self.calls if args[:3] == ["xcrun", "simctl", "create"]]), 1)
+        self.assertEqual([args[3] for args in self.calls if args[:3] == ["xcrun", "simctl", "delete"]], [self.CREATED[0]])
+        self.assertTrue(readiness["cleanup_complete"])
+
+    def test_ineligible_error_mentions_wrong_platform_and_partial_uuid_never_qualify(self):
+        available = 'Available destinations for the "NoxRegressionTests" scheme:\n'
+        ineligible = 'Ineligible destinations for the "NoxRegressionTests" scheme:\n'
+        udid = self.CREATED[0]
+        cases = [ineligible + '{ platform:iOS Simulator, id:' + udid + ', error:Unavailable }',
+                 available + '{ platform:iOS Simulator, id:other, error:Missing ' + udid + ' }',
+                 available + '{ platform:macOS, id:' + udid + ', name:Wrong platform }',
+                 available + '{ platform:iOS Simulator, id:' + udid + '-suffix, name:Partial ID }',
+                 available + '{ platform:iOS Simulator, id:' + udid + ', error:Unavailable }', udid]
+        for output in cases:
+            with self.subTest(output=output), self.assertRaisesRegex(ValueError, "Ready dedicated Simulator is not a destination"):
+                self.run_ci([(0, self.HEALTHY_BOOT_LOG)], destinations=(0, output, ""))
+            report = self.document("simulator-readiness.json")
+            self.assertFalse(report["scheme_destination"]["eligible"])
+            self.assertTrue(report["scheme_destination"]["selected_uuid_mentioned"])
+            self.assertFalse(self.apple_test_commands())
+            self.assertTrue(report["cleanup_complete"])
+
+    def test_destination_diagnostics_record_tool_timeout_and_parse_failures_without_masking_primary(self):
+        results = {"developer_directory": FileNotFoundError("missing diagnostic tool"),
+                   "xcodebuild": (1, "partial path\n", "path error\n"),
+                   "sdk_path": subprocess.TimeoutExpired(["xcrun"], 10, output=b"partial SDK\n"),
+                   "xcode_devices": (0, "not JSON\n", ""),
+                   "aligned_destinations": subprocess.TimeoutExpired(["xcodebuild"], 60, output=b"partial destinations\n"),
+                   "build_settings": (65, "", "No matching destination\n")}
+        with self.assertRaisesRegex(ValueError, "Ready dedicated Simulator is not a destination for this scheme"):
+            self.run_ci([(0, self.HEALTHY_BOOT_LOG)], destinations=(0, "No concrete destination\n", ""), diagnostic_results=results)
+        report = self.document("simulator-destination-diagnostics.json")
+        self.assertEqual((report["status"], len(report["commands"])), ("complete", 7))
+        self.assertIsNone(self.document("destination-xcode-select-command.json")["exit_code"])
+        for name in ("destination-sdk-path", "destination-aligned"):
+            self.assertEqual(self.document(name + "-command.json")["exit_code"], 124)
+            self.assertTrue(self.document(name + "-command.json")["timed_out"])
+        malformed = next(item for item in report["commands"] if item["name"] == "destination-xcode-devices")
+        self.assertIn("JSONDecodeError", malformed["diagnostic_error"])
+        self.assertEqual(self.document("destination-build-settings-command.json")["exit_code"], 65)
+        self.assertEqual((self.evidence / "destination-aligned.stdout").read_text(), "partial destinations\n")
+        self.assertTrue(self.document("simulator-readiness.json")["cleanup_complete"])
+        self.assertFalse(self.apple_test_commands())
+
+    def test_diagnostic_collector_error_preserves_destination_failure_and_owned_cleanup(self):
+        with mock.patch.object(nox_ci, "simulator_destination_diagnostics", side_effect=OSError("diagnostic write failed")), \
+                self.assertRaisesRegex(ValueError, "Ready dedicated Simulator is not a destination for this scheme"):
+            self.run_ci([(0, self.HEALTHY_BOOT_LOG)], destinations=(0, "No destination\n", ""))
+        report = self.document("simulator-readiness.json")
+        self.assertEqual(report["status"], "failed")
+        self.assertIn("diagnostic write failed", report["diagnostics_error"])
+        self.assertTrue(report["cleanup_complete"])
+        self.assertFalse(self.apple_test_commands())
+
+    def test_original_destination_command_timeout_is_preserved_as_first_failure(self):
+        timeout = subprocess.TimeoutExpired(["xcodebuild"], 60, output=b"partial original list\n", stderr=b"original timeout\n")
+        with self.assertRaisesRegex(ValueError, "Command test-destinations failed with exit code 124"):
+            self.run_ci([(0, self.HEALTHY_BOOT_LOG)], destinations=timeout)
+        report = self.document("simulator-readiness.json")
+        self.assertEqual((report["status"], report["core_simulator_status"]), ("failed", "ready"))
+        self.assertEqual(report["scheme_destination"]["status"], "failed")
+        self.assertTrue(self.document("test-destinations-command.json")["timed_out"])
+        self.assertEqual((self.evidence / "test-destinations.stdout").read_text(), "partial original list\n")
+        self.assertEqual(self.document("simulator-destination-diagnostics.json")["primary_error"], report["error"])
+        self.assertTrue(report["cleanup_complete"])
+        self.assertFalse(self.apple_test_commands())
 
     def test_single_fresh_replacement_preserves_failure_and_only_tests_healthy_device(self):
         self.run_ci([(0, self.FAILED_BOOT_LOG), (0, self.HEALTHY_BOOT_LOG)])
