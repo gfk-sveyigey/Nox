@@ -212,7 +212,7 @@ final class DownloadP1NetworkTests: XCTestCase {
                         output.baseAddress, output.count, &moved)
             } } }
         }
-        XCTAssertEqual(status, kCCSuccess)
+        XCTAssertEqual(status, CCCryptorStatus(kCCSuccess))
         encrypted = encrypted.prefix(moved)
         XCTAssertEqual(try HLSCrypto.decrypt(encrypted, key: key, iv: iv), payload)
         XCTAssertThrowsError(try HLSCrypto.decrypt(encrypted, key: Data([1]), iv: iv))
@@ -247,7 +247,7 @@ final class DownloadP1NetworkTests: XCTestCase {
                         output.baseAddress, output.count, &moved)
             } } }
         }
-        XCTAssertEqual(status, kCCSuccess)
+        XCTAssertEqual(status, CCCryptorStatus(kCCSuccess))
         ciphertext = ciphertext.prefix(moved)
         let encrypted = ciphertext, ledger = RequestLedger(), epoch = UUID(), origin = "https://media.fixture.invalid:443"
         let snapshot = DownloadRequestContext(sourcePageURL: nil,
