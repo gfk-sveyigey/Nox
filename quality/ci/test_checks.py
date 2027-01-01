@@ -1,13 +1,21 @@
 """Synthetic gate regressions. They do not substitute for Apple execution."""
 import copy
+from contextlib import redirect_stdout, redirect_stderr
+import io
+import json
+import os
 from pathlib import Path
 import plistlib
 import struct
+import subprocess
+import sys
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
 
 from checks import QUALITY_TARGET, inspect_ipa, macho, validate_settings, validate_tests
+import nox_ci
 
 TARGETS = (QUALITY_TARGET, "NoxDownloadRegressionTests", "NoxBrowserRegressionTests", "NoxPlatformRegressionTests")
 
@@ -322,6 +330,257 @@ class DeliveryGateTests(unittest.TestCase):
             archive.writestr("Payload/Nox.app/Fixture.debug.dylib", header + first + second)
         with self.assertRaisesRegex(ValueError, "LC_CODE_SIGNATURE"):
             inspect_ipa(ipa, "1.2.3", "7", self.root)
+
+
+class SimulatorReadinessTests(unittest.TestCase):
+    # Verbatim tail of run 53122310926/attempt 1 simulator-ready.log (exit 0).
+    # Full log SHA256: 0be6264a8237a07e58b56bcf12c1f8c2fb9ee15e2981dca8a31092a24bb1e547.
+    FAILED_BOOT_LOG = (
+        "[2027-01-01 10:03:15 +0000] Status=2, isTerminal=NO, Elapsed=05:53.\n"
+        "\tWaiting on Data Migration\n"
+        "\t\tReason:Running plugin com.apple.facetime.migrator (FaceTimeMigrator.migrator)\n"
+        "\t\tMigration Elapsed:05:44 seconds\n\n"
+        "[2027-01-01 10:03:17 +0000] Status=2, isTerminal=NO, Elapsed=05:55.\n"
+        "\tWaiting on Data Migration\n"
+        "\t\tReason:Running plugin com.apple.VideosMigrator (TVMigrator.migrator)\n"
+        "\t\tMigration Elapsed:05:45 seconds\n\n"
+        "[2027-01-01 10:03:18 +0000] Status=3, isTerminal=YES, Elapsed=05:56.\n"
+        "\tData Migration Failed\n\n"
+    )
+    # Observed simctl success format from Stack Overflow answer 56267933.
+    # This fixture does not execute a Simulator.
+    HEALTHY_BOOT_LOG = (
+        "[2019-05-23 03:51:12 +0000] Status=4, isTerminal=NO, Elapsed=00:16.\n"
+        "\tWaiting on System App\n\n"
+        "[2019-05-23 03:51:12 +0000] Status=4294967295, isTerminal=YES, Elapsed=00:17.\n"
+        "\tFinished\n\n"
+    )
+    RUNTIME = "com.apple.CoreSimulator.SimRuntime.iOS-26-5"
+    DEVICE_TYPE = "com.apple.CoreSimulator.SimDeviceType.iPhone-17"
+    PREEXISTING = "6021438A-F2FE-4FAB-8823-F0743BA54C91"
+    CREATED = ("11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222")
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="nox-simulator-replay-")
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        (self.root / "Nox.xcodeproj").mkdir()
+        self.invocations = 0
+
+    def document(self, name):
+        return json.loads((self.evidence / name).read_text())
+
+    def apple_test_commands(self):
+        return [args for args in self.calls if args[0] == "xcodebuild" and args[-1] == "test"]
+
+    def run_ci(self, boots, *, state="Booted", available=True, health=(0, "system = {\n\ttype = system\n}\n"),
+               created=CREATED, apple_status=0, runtimes=None, delete_status=0):
+        self.invocations += 1
+        self.evidence = self.root / ("evidence-" + str(self.invocations))
+        self.evidence.mkdir()
+        (self.evidence / "quality-test-inventory.json").write_text(json.dumps([{"class": "FixtureTests", "method": "testRequired"}]))
+        self.calls, live, created_ids = [], [], []
+        runtime_data = runtimes if runtimes is not None else [{
+            "identifier": self.RUNTIME, "isAvailable": True, "supportedDeviceTypes": [
+                {"identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro", "name": "iPad Pro"},
+                {"identifier": self.DEVICE_TYPE, "name": "iPhone 17"}]}]
+
+        def response(args):
+            args = list(map(str, args))
+            self.calls.append(args)
+            if args[:4] == ["xcrun", "simctl", "list", "devices"]:
+                devices = [{"udid": self.PREEXISTING, "name": "Preinstalled iPhone", "state": "Booted", "isAvailable": True}]
+                devices += [{"udid": udid, "name": "Dedicated iPhone", "state": state, "isAvailable": available} for udid in live]
+                return 0, json.dumps({"devices": {self.RUNTIME: devices}}), ""
+            if args[:4] == ["xcrun", "simctl", "list", "runtimes"]:
+                return 0, json.dumps({"runtimes": runtime_data}), ""
+            if args[:3] == ["xcrun", "simctl", "create"]:
+                self.assertLess(len(created_ids), 2, "Readiness recovery must be bounded")
+                self.assertEqual(args[-2:], [self.DEVICE_TYPE, self.RUNTIME])
+                udid = created[len(created_ids)]
+                created_ids.append(udid)
+                live.append(udid)
+                return 0, udid + "\n", ""
+            if args[:3] == ["xcrun", "simctl", "bootstatus"]:
+                self.assertEqual(args[3:], [created_ids[-1], "-b"])
+                status, output = boots[len(created_ids) - 1]
+                return status, output, ""
+            if args[:3] == ["xcrun", "simctl", "spawn"]:
+                self.assertEqual(args[3:], [created_ids[-1], "launchctl", "print", "system"])
+                return *health, ""
+            if args[:2] == ["xcrun", "simctl"] and args[2] in ("shutdown", "delete"):
+                self.assertIn(args[3], created_ids)
+                self.assertNotEqual(args[3], self.PREEXISTING, "Never clean up an unknown device")
+                if args[2] == "delete":
+                    if delete_status == 0:
+                        live.remove(args[3])
+                    return delete_status, "", ""
+                return 0, "", ""
+            if args[0] == "xcodebuild":
+                if "-list" in args:
+                    return 0, json.dumps({"project": {"schemes": ["NoxRegressionTests"], "targets": TARGETS}}), ""
+                if "-showdestinations" in args:
+                    return 0, "\n".join(live), ""
+                if args[-1] == "test":
+                    return apple_status, "Synthetic xcodebuild response; no Apple execution.\n", ""
+            if args[:2] == ["xcrun", "xcresulttool"]:
+                if "summary" in args:
+                    return 0, json.dumps(DeliveryGateTests.counts(4)), ""
+                if "tests" in args:
+                    return 0, json.dumps({"testNodes": [DeliveryGateTests.bundle(target, "FixtureTests", "testRequired") for target in TARGETS]}), ""
+            self.fail("Unexpected external command: " + repr(args))
+
+        def run(args, **_):
+            status, output, error = response(args)
+            return subprocess.CompletedProcess(args, status, output, error)
+
+        def popen(args, **_):
+            status, output, _ = response(args)
+            process = mock.Mock()
+            process.stdout = io.StringIO(output)
+            process.communicate.return_value = (output, None)
+            process.wait.return_value = status
+            return process
+
+        self.console = io.StringIO()
+        with mock.patch.object(nox_ci, "ROOT", self.root), mock.patch.object(nox_ci, "EVIDENCE", self.evidence), \
+                mock.patch.object(sys, "argv", ["nox_ci.py", "tests", "--project", "Nox.xcodeproj", "--scheme", "NoxRegressionTests"]), \
+                mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true", "GITHUB_RUN_ID": "53122310926", "GITHUB_RUN_ATTEMPT": "1"}), \
+                mock.patch.object(nox_ci.subprocess, "run", side_effect=run), \
+                mock.patch.object(nox_ci.subprocess, "Popen", side_effect=popen), \
+                redirect_stdout(self.console), redirect_stderr(self.console):
+            nox_ci.main()
+
+    def test_exit_zero_terminal_failure_blocks_the_production_test_entry(self):
+        with self.assertRaisesRegex(ValueError, "Both dedicated Simulator readiness attempts failed"):
+            self.run_ci([(0, self.FAILED_BOOT_LOG)] * 2)
+        report = self.document("simulator-readiness.json")
+        self.assertEqual(report["status"], "failed")
+        self.assertTrue(report["cleanup_complete"])
+        self.assertEqual(len(report["attempts"]), 2)
+        for attempt in report["attempts"]:
+            self.assertEqual(attempt["status"], "failed")
+            self.assertEqual(attempt["bootstatus"]["exit_code"], 0)
+            self.assertTrue(attempt["bootstatus"]["failure_detected"])
+            self.assertEqual((self.evidence / (attempt["prefix"] + "-ready.log")).read_text(), self.FAILED_BOOT_LOG)
+            self.assertEqual(self.document(attempt["prefix"] + "-ready-command.json")["exit_code"], 0)
+        self.assertFalse(self.apple_test_commands())
+        self.assertFalse(any("-showdestinations" in args for args in self.calls))
+        self.assertFalse((self.evidence / "test-execution.json").exists())
+        self.assertFalse((self.evidence / "test-report.json").exists())
+
+    def test_healthy_terminal_state_and_launchd_probe_allow_exact_destination(self):
+        for log in (self.HEALTHY_BOOT_LOG, self.HEALTHY_BOOT_LOG.replace("\n", "\r\n")):
+            with self.subTest(crlf="\r" in log):
+                self.run_ci([(0, log)])
+                report = self.document("simulator-readiness.json")
+                self.assertEqual(report["selected_udid"], self.CREATED[0])
+                self.assertEqual(len(report["attempts"]), 1)
+                self.assertTrue(report["cleanup_complete"])
+                self.assertEqual(self.document("test-report.json")["status"], "passed")
+                tests = self.apple_test_commands()
+                self.assertEqual(len(tests), 1)
+                self.assertEqual(tests[0][tests[0].index("-destination") + 1], "platform=iOS Simulator,id=" + self.CREATED[0])
+                health = next(args for args in self.calls if args[:3] == ["xcrun", "simctl", "spawn"])
+                self.assertLess(self.calls.index(health), self.calls.index(tests[0]))
+
+    def test_single_fresh_replacement_preserves_failure_and_only_tests_healthy_device(self):
+        self.run_ci([(0, self.FAILED_BOOT_LOG), (0, self.HEALTHY_BOOT_LOG)])
+        report = self.document("simulator-readiness.json")
+        self.assertEqual([item["status"] for item in report["attempts"]], ["failed", "ready"])
+        self.assertEqual(report["selected_udid"], self.CREATED[1])
+        tests = self.apple_test_commands()
+        self.assertEqual(len(tests), 1)
+        self.assertIn("platform=iOS Simulator,id=" + self.CREATED[1], tests[0])
+        first_delete = ["xcrun", "simctl", "delete", self.CREATED[0]]
+        second_boot = ["xcrun", "simctl", "bootstatus", self.CREATED[1], "-b"]
+        self.assertLess(self.calls.index(first_delete), self.calls.index(second_boot))
+        self.assertLess(self.calls.index(second_boot), self.calls.index(tests[0]))
+        self.assertEqual(self.document("simulator-1-ready-command.json")["exit_code"], 0)
+        self.assertEqual(self.document("simulator-2-ready-command.json")["timeout_seconds"], 600)
+
+    def test_nonzero_exit_incomplete_or_unknown_readiness_never_runs_tests(self):
+        bad_results = [(1, self.HEALTHY_BOOT_LOG), (0, "Device already booted, nothing to do.\n"),
+                       (0, "Booted\nFinished\n"), (0, self.HEALTHY_BOOT_LOG.replace("\tFinished\n\n", "")),
+                       (0, self.HEALTHY_BOOT_LOG.replace("Status=4294967295", "Status=7")),
+                       (0, self.HEALTHY_BOOT_LOG.replace("isTerminal=YES", "isTerminal=NO")),
+                       (0, self.FAILED_BOOT_LOG + self.HEALTHY_BOOT_LOG)]
+        for result in bad_results:
+            with self.subTest(result=result), self.assertRaises(ValueError):
+                self.run_ci([result] * 2)
+            self.assertFalse(self.apple_test_commands())
+            self.assertEqual(len(self.document("simulator-readiness.json")["attempts"]), 2)
+
+    def test_terminal_success_still_requires_booted_available_device_and_healthy_launchd(self):
+        for kwargs in ({"state": "Shutdown"}, {"available": False}, {"health": (1, "system = {\n}\n")},
+                       {"health": (0, "")}):
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                self.run_ci([(0, self.HEALTHY_BOOT_LOG)] * 2, **kwargs)
+            self.assertFalse(self.apple_test_commands())
+            self.assertTrue(self.document("simulator-readiness.json")["cleanup_complete"])
+
+    def test_runtime_selection_uses_available_runtime_supported_types(self):
+        valid = {"identifier": self.RUNTIME, "isAvailable": True, "supportedDeviceTypes": [{"name": "iPhone 17", "identifier": self.DEVICE_TYPE}]}
+        unavailable = dict(valid, identifier="com.apple.CoreSimulator.SimRuntime.iOS-99-0", isAvailable=False)
+        too_old = dict(valid, identifier="com.apple.CoreSimulator.SimRuntime.iOS-16-4")
+        non_ios = dict(valid, identifier="com.apple.CoreSimulator.SimRuntime.tvOS-99-0")
+        self.run_ci([(0, self.HEALTHY_BOOT_LOG)], runtimes=[unavailable, too_old, non_ios, valid])
+        selection = self.document("simulator-selection.json")
+        self.assertEqual(selection["runtime"]["identifier"], self.RUNTIME)
+        self.assertEqual(selection["device_type"]["identifier"], self.DEVICE_TYPE)
+        with self.assertRaisesRegex(ValueError, "No available iOS 17"):
+            self.run_ci([], runtimes=[unavailable, too_old, non_ios])
+        self.assertFalse(any(args[:3] == ["xcrun", "simctl", "create"] for args in self.calls))
+
+    def test_preexisting_or_invalid_create_response_is_never_cleaned_up(self):
+        for returned in (self.PREEXISTING, "not-a-uuid"):
+            with self.subTest(returned=returned), self.assertRaises(ValueError):
+                self.run_ci([], created=(returned,))
+            self.assertFalse(any(args[:3] in (["xcrun", "simctl", "delete"], ["xcrun", "simctl", "shutdown"]) for args in self.calls))
+            self.assertFalse(self.apple_test_commands())
+
+    def test_test_failure_keeps_xcresult_extraction_and_cleans_only_owned_device(self):
+        with self.assertRaisesRegex(ValueError, "xcodebuild test failed \(65\)"):
+            self.run_ci([(0, self.HEALTHY_BOOT_LOG)], apple_status=65)
+        self.assertEqual(self.document("test-execution.json")["xcodebuild_exit_code"], 65)
+        self.assertTrue((self.evidence / "xcresult-summary.json").exists())
+        self.assertTrue((self.evidence / "xcresult-tests.json").exists())
+        self.assertTrue(self.document("simulator-readiness.json")["cleanup_complete"])
+        self.assertEqual([args[3] for args in self.calls if args[:3] == ["xcrun", "simctl", "delete"]], [self.CREATED[0]])
+
+    def test_cleanup_failure_stops_recovery_without_repeated_delete(self):
+        with self.assertRaisesRegex(ValueError, "Cannot remove failed dedicated Simulator"):
+            self.run_ci([(0, self.FAILED_BOOT_LOG)], delete_status=1)
+        report = self.document("simulator-readiness.json")
+        self.assertFalse(report["cleanup_complete"])
+        self.assertEqual(report["unremoved_owned_udids"], [self.CREATED[0]])
+        self.assertEqual(len(report["attempts"]), 1)
+        self.assertEqual(len([args for args in self.calls if args[:3] == ["xcrun", "simctl", "delete"]]), 1)
+        self.assertFalse(self.apple_test_commands())
+
+    def test_stream_timeout_preserves_partial_log_and_command_facts(self):
+        evidence = self.root / "timeout-evidence"
+        process = mock.Mock()
+        process.communicate.side_effect = [subprocess.TimeoutExpired(["xcrun"], 600), (self.FAILED_BOOT_LOG, None)]
+        with mock.patch.object(nox_ci, "EVIDENCE", evidence), mock.patch.object(nox_ci.subprocess, "Popen", return_value=process), redirect_stdout(io.StringIO()):
+            status, output = nox_ci.command(["xcrun", "simctl", "bootstatus", self.CREATED[0], "-b"], "boot-timeout", stream=True, timeout=600)
+        self.assertEqual((status, output), (124, self.FAILED_BOOT_LOG))
+        process.kill.assert_called_once()
+        self.assertEqual((evidence / "boot-timeout.log").read_text(), self.FAILED_BOOT_LOG)
+        facts = json.loads((evidence / "boot-timeout-command.json").read_text())
+        self.assertTrue(facts["timed_out"])
+        self.assertEqual(facts["timeout_seconds"], 600)
+        self.assertEqual(facts["exit_code"], 124)
+
+    def test_nonstream_timeout_preserves_stdout_stderr_and_command_facts(self):
+        evidence = self.root / "probe-timeout-evidence"
+        error = subprocess.TimeoutExpired(["xcrun"], 60, output=b"partial output\n", stderr=b"probe stalled\n")
+        with mock.patch.object(nox_ci, "EVIDENCE", evidence), mock.patch.object(nox_ci.subprocess, "run", side_effect=error), \
+                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            status, output = nox_ci.command(["xcrun", "simctl", "spawn", self.CREATED[0], "launchctl", "print", "system"], "probe-timeout", timeout=60)
+        self.assertEqual((status, output), (124, "partial output\n"))
+        self.assertEqual((evidence / "probe-timeout.stderr").read_text(), "probe stalled\n")
+        self.assertTrue(json.loads((evidence / "probe-timeout-command.json").read_text())["timed_out"])
 
 
 if __name__ == "__main__":

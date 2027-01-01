@@ -144,11 +144,12 @@ public struct PluginTransferStore {
         let descriptor = Darwin.open(lockPath, O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, S_IRUSR | S_IWUSR)
         guard descriptor >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         defer { Darwin.close(descriptor) }
-        guard Darwin.flock(descriptor, LOCK_EX | LOCK_NB) == 0 else {
+        // Keep the POSIX call unqualified; Darwin.flock resolves to the C struct.
+        guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else {
             if errno == EWOULDBLOCK || errno == EAGAIN { throw TransferError.busy }
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
-        defer { _ = Darwin.flock(descriptor, LOCK_UN) }
+        defer { _ = flock(descriptor, LOCK_UN) }
         return try operation()
     }
 

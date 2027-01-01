@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Actions-only Apple execution. Portable validation lives in checks.py."""
 import argparse
+from contextlib import contextmanager
 import datetime
 import json
 import os
@@ -32,31 +33,49 @@ def read(name):
     return json.loads((EVIDENCE / name).read_text())
 
 
-def command(args, name, cwd=ROOT, stream=False):
+def command(args, name, cwd=ROOT, stream=False, timeout=None):
     print("+ " + shlex.join(map(str, args)), flush=True)
     EVIDENCE.mkdir(parents=True, exist_ok=True)
+    timed_out = False
     if stream:
         with (EVIDENCE / (name + ".log")).open("w") as log:
             process = subprocess.Popen(list(map(str, args)), cwd=cwd, text=True, encoding="utf-8", errors="replace",
                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-            for line in process.stdout:
-                log.write(line)
-                print(line, end="", flush=True)
-            status = process.wait()
+            if timeout is None:
+                for line in process.stdout:
+                    log.write(line)
+                    print(line, end="", flush=True)
+            else:
+                try:
+                    output, _ = process.communicate(timeout=timeout)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    output, _ = process.communicate()
+                    timed_out = True
+                log.write(output)
+                print(output, end="", flush=True)
+            status = 124 if timed_out else process.wait()
         stdout = (EVIDENCE / (name + ".log")).read_text()
     else:
-        result = subprocess.run(list(map(str, args)), cwd=cwd, text=True, capture_output=True)
-        stdout, status = result.stdout, result.returncode
+        try:
+            result = subprocess.run(list(map(str, args)), cwd=cwd, text=True, encoding="utf-8", errors="replace",
+                                    capture_output=True, timeout=timeout)
+            stdout, stderr, status = result.stdout, result.stderr, result.returncode
+        except subprocess.TimeoutExpired as error:
+            stdout, stderr = [value.decode("utf-8", errors="replace") if isinstance(value, bytes) else value or ""
+                              for value in (error.stdout, error.stderr)]
+            status, timed_out = 124, True
         (EVIDENCE / (name + ".stdout")).write_text(stdout)
-        (EVIDENCE / (name + ".stderr")).write_text(result.stderr)
-        if result.stderr:
-            print(result.stderr, end="", file=sys.stderr)
-    save(name + "-command.json", {"argv": list(map(str, args)), "cwd": str(cwd), "exit_code": status, "utc": now()})
+        (EVIDENCE / (name + ".stderr")).write_text(stderr)
+        if stderr:
+            print(stderr, end="", file=sys.stderr)
+    save(name + "-command.json", {"argv": list(map(str, args)), "cwd": str(cwd), "exit_code": status,
+                                  "timeout_seconds": timeout, "timed_out": timed_out, "utc": now()})
     return status, stdout
 
 
-def checked_command(args, name, cwd=ROOT, stream=False):
-    status, output = command(args, name, cwd, stream)
+def checked_command(args, name, cwd=ROOT, stream=False, timeout=None):
+    status, output = command(args, name, cwd, stream, timeout)
     require(status == 0, f"Command {name} failed with exit code {status}")
     return output
 
@@ -114,6 +133,124 @@ def environment(_):
     save("environment.json", data)
 
 
+def bootstatus_facts(status, output):
+    # simctl can exit 0 for terminal failure (ACT531-B02). Require its positive
+    # completion record as well as a healthy, responsive device before testing.
+    output = output.replace("\r\n", "\n")
+    matches = list(re.finditer(r"(?m)^\[[^\]\n]+\] Status=(\d+), isTerminal=(YES|NO), Elapsed=[^\n]+\n", output))
+    states = [{"status": int(match[1]), "is_terminal": match[2] == "YES"} for match in matches]
+    failed = any(state["is_terminal"] and state["status"] != 4294967295 for state in states)
+    failed = failed or bool(re.search(r"(?im)^\s*Data Migration Failed\s*$", output))
+    finished = bool(matches and re.fullmatch(r"\s*Finished\s*", output[matches[-1].end():]))
+    successful_terminal = bool(states and states[-1] == {"status": 4294967295, "is_terminal": True})
+    return {"exit_code": status, "states": states, "failure_detected": failed, "finished": finished,
+            "successful_terminal": successful_terminal,
+            "accepted": status == 0 and not failed and finished and successful_terminal}
+
+
+@contextmanager
+def prepared_simulator(common, args):
+    devices = json.loads(checked_command(["xcrun", "simctl", "list", "devices", "--json"], "simulators", timeout=60))
+    save("simulators.json", devices)
+    preexisting = {device["udid"].upper() for values in devices.get("devices", {}).values() for device in values}
+    runtimes = json.loads(checked_command(["xcrun", "simctl", "list", "runtimes", "--json"], "simulator-runtimes", timeout=60))
+    save("simulator-runtimes.json", runtimes)
+    candidates = []
+    for runtime in runtimes.get("runtimes", []):
+        match = re.fullmatch(r"com\.apple\.CoreSimulator\.SimRuntime\.iOS-(\d+)(?:-(\d+))?(?:-(\d+))?", runtime.get("identifier", ""))
+        if not match or int(match[1]) < 17 or runtime.get("isAvailable") is not True:
+            continue
+        version = tuple(int(part or 0) for part in match.groups())
+        for device_type in runtime.get("supportedDeviceTypes", []):
+            if device_type.get("name", "").startswith("iPhone") and device_type.get("identifier"):
+                candidates.append((version, device_type["name"], device_type["identifier"], runtime, device_type))
+    require(candidates, "No available iOS 17+ runtime with a supported iPhone Simulator type")
+    _, _, _, runtime, device_type = sorted(candidates, key=lambda item: item[:3])[-1]
+    reason = "Fresh dedicated device avoids preinstalled device migration state; latest available iOS 17+ runtime and supported iPhone type, ordered by version/name/identifier."
+    save("simulator-selection.json", {"reason": reason, "runtime": runtime, "device_type": device_type})
+    readiness = {"status": "preparing", "max_attempts": 2, "selection_reason": reason, "attempts": []}
+    owned = {}
+
+    def cleanup(udid):
+        require(udid in owned and udid not in preexisting, "Refusing to clean up an unowned Simulator")
+        record = owned[udid]
+        results = {}
+        for action in ("shutdown", "delete"):
+            try:
+                results[action], _ = command(["xcrun", "simctl", action, udid], record["prefix"] + "-" + action, timeout=60)
+            except OSError as error:
+                results[action] = str(error)
+        record["cleanup"] = results
+        if results["delete"] == 0:
+            del owned[udid]
+        save("simulator-readiness.json", readiness)
+        return results["delete"] == 0
+
+    save("simulator-readiness.json", readiness)
+    try:
+        selected = None
+        for attempt in (1, 2):
+            prefix = f"simulator-{attempt}"
+            record = {"attempt": attempt, "prefix": prefix, "status": "creating",
+                      "runtime": runtime["identifier"], "device_type": device_type["identifier"],
+                      "reason": "initial dedicated device" if attempt == 1 else "single replacement after readiness failure"}
+            readiness["attempts"].append(record)
+            save("simulator-readiness.json", readiness)
+            name = f'Nox-CI-{os.environ.get("GITHUB_RUN_ID", "unknown")}-{os.environ.get("GITHUB_RUN_ATTEMPT", "unknown")}-{attempt}'
+            udid = checked_command(["xcrun", "simctl", "create", name, device_type["identifier"], runtime["identifier"]],
+                                   prefix + "-create", timeout=60).strip().upper()
+            require(re.fullmatch(r"[0-9A-F]{8}-(?:[0-9A-F]{4}-){3}[0-9A-F]{12}", udid), "Invalid created Simulator identifier")
+            require(udid not in preexisting and all(item.get("udid") != udid for item in readiness["attempts"]),
+                    "Simulator creation did not return a new dedicated device")
+            record.update(udid=udid, name=name, status="checking")
+            owned[udid] = record
+            save("simulator-readiness.json", readiness)
+            try:
+                status, output = command(["xcrun", "simctl", "bootstatus", udid, "-b"], prefix + "-ready", stream=True, timeout=600)
+                record["bootstatus"] = bootstatus_facts(status, output)
+                require(record["bootstatus"]["accepted"], "Simulator bootstatus lacks a successful terminal Finished record")
+                state = json.loads(checked_command(["xcrun", "simctl", "list", "devices", "--json"], prefix + "-state", timeout=60))
+                matches = [device for device in state.get("devices", {}).get(runtime["identifier"], [])
+                           if device.get("udid", "").upper() == udid]
+                record["device_states"] = matches
+                require(len(matches) == 1 and matches[0].get("state") == "Booted" and matches[0].get("isAvailable") is True,
+                        "Dedicated Simulator is not available and Booted in the selected runtime")
+                health_status, health_output = command(["xcrun", "simctl", "spawn", udid, "launchctl", "print", "system"],
+                                                       prefix + "-health", timeout=60)
+                record["health"] = {"exit_code": health_status, "system_domain_reported": bool(re.search(r"(?m)^system\s*=\s*\{", health_output))}
+                require(health_status == 0 and record["health"]["system_domain_reported"], "Dedicated Simulator launchd health probe failed")
+            except (ValueError, OSError) as error:
+                record.update(status="failed", error=str(error))
+            else:
+                record["status"] = "ready"
+                selected = record
+            save("simulator-readiness.json", readiness)
+            if selected:
+                break
+            require(cleanup(udid), "Cannot remove failed dedicated Simulator; refusing replacement")
+        require(selected is not None, "Both dedicated Simulator readiness attempts failed; see simulator-readiness.json")
+        readiness.update(status="ready", selected_udid=selected["udid"])
+        save("simulator-readiness.json", readiness)
+        destination = "platform=iOS Simulator,id=" + selected["udid"]
+        available = checked_command([*common, "-showdestinations"], "test-destinations", timeout=60)
+        require(selected["udid"] in available, "Ready dedicated Simulator is not a destination for this scheme")
+        save("test-destination.json", {"scheme": args.scheme, "project": args.project, "runtime": runtime["identifier"],
+                                       "device": selected["device_states"][0], "destination": destination,
+                                       "selection_reason": reason, "readiness_evidence": "simulator-readiness.json"})
+        yield destination
+    except (ValueError, OSError) as error:
+        if readiness["status"] != "ready":
+            readiness.update(status="failed", error=str(error))
+        raise
+    finally:
+        for udid in list(owned):
+            if "cleanup" not in owned[udid]:
+                cleanup(udid)
+        readiness.update(cleanup_complete=not owned, unremoved_owned_udids=sorted(owned))
+        save("simulator-readiness.json", readiness)
+    require(not owned, "Cannot remove job-owned Simulator; see simulator-readiness.json")
+
+
 def tests(args):
     project = ROOT / args.project
     require(project.is_dir(), "The explicit test project does not exist")
@@ -125,45 +262,24 @@ def tests(args):
     require(args.scheme in schemes, f"Required project scheme {args.scheme} absent; available: {schemes}")
     required_targets = ("NoxQualityRegressionTests", "NoxDownloadRegressionTests", "NoxBrowserRegressionTests", "NoxPlatformRegressionTests")
     require(set(required_targets).issubset(project_info.get("targets", [])), "Actual project listing is missing a required regression target")
-    devices = json.loads(checked_command(["xcrun", "simctl", "list", "devices", "available", "--json"], "simulators"))
-    save("simulators.json", devices)
-    candidates = []
-    for runtime, values in devices.get("devices", {}).items():
-        match = re.search(r"\.iOS-(\d+)(?:-(\d+))?(?:-(\d+))?$", runtime)
-        if not match or int(match[1]) < 17:
-            continue
-        version = tuple(int(part or 0) for part in match.groups())
-        for device in values:
-            if device.get("isAvailable") is True and device.get("name", "").startswith("iPhone"):
-                candidates.append((version, device["name"], device["udid"], runtime, device))
-    require(candidates, "No available iOS 17+ iPhone Simulator on this runner")
-    _, _, udid, runtime, device = sorted(candidates, key=lambda item: item[:3])[-1]
-    require(re.fullmatch(r"[0-9A-Fa-f-]{36}", udid), "Invalid Simulator identifier")
-    destination = "platform=iOS Simulator,id=" + udid
-    available = checked_command([*common, "-showdestinations"], "test-destinations")
-    require(udid in available, "Selected installed Simulator is not a destination for this scheme")
-    save("test-destination.json", {"scheme": args.scheme, "project": args.project, "runtime": runtime,
-                                   "device": device, "destination": destination})
-    if device.get("state") != "Booted":
-        checked_command(["xcrun", "simctl", "boot", udid], "simulator-boot")
-    checked_command(["xcrun", "simctl", "bootstatus", udid, "-b"], "simulator-ready", stream=True)
-    bundle = EVIDENCE / "NoxKitTests.xcresult"
-    status, _ = command([*common, "-configuration", "Debug", "-destination", destination,
+    with prepared_simulator(common, args) as destination:
+        bundle = EVIDENCE / "NoxKitTests.xcresult"
+        status, _ = command([*common, "-configuration", "Debug", "-destination", destination,
                          "-derivedDataPath", ROOT / "build/TestDerivedData", "-resultBundlePath", bundle,
                          "-parallel-testing-enabled", "NO", *SIGNING, "test"], "apple-tests", ROOT, True)
-    save("test-execution.json", {"xcodebuild_exit_code": status, "scheme": args.scheme, "destination": destination,
+        save("test-execution.json", {"xcodebuild_exit_code": status, "scheme": args.scheme, "destination": destination,
                                   "result_bundle": "NoxKitTests.xcresult", "utc": now()})
-    # Extraction is attempted after failed tests as well, so the diagnostic artifact retains the failures.
-    summary_status, summary_text = command(["xcrun", "xcresulttool", "get", "test-results", "summary", "--path", bundle], "xcresult-summary")
-    tree_status, tree_text = command(["xcrun", "xcresulttool", "get", "test-results", "tests", "--path", bundle], "xcresult-tests")
-    require(summary_status == 0 and tree_status == 0, "Cannot extract actual xcresult counts/cases")
-    summary, tree = json.loads(summary_text), json.loads(tree_text)
-    save("xcresult-summary.json", summary)
-    save("xcresult-tests.json", tree)
-    require(status == 0, f"xcodebuild test failed ({status}); see Apple log and xcresult")
-    report = validate_tests(summary, tree, read("quality-test-inventory.json"), required_targets)
-    save("test-report.json", report)
-    print(json.dumps({key: value for key, value in report.items() if key != "required_quality_cases"}, indent=2))
+        # Extraction is attempted after failed tests as well, so the diagnostic artifact retains the failures.
+        summary_status, summary_text = command(["xcrun", "xcresulttool", "get", "test-results", "summary", "--path", bundle], "xcresult-summary")
+        tree_status, tree_text = command(["xcrun", "xcresulttool", "get", "test-results", "tests", "--path", bundle], "xcresult-tests")
+        require(summary_status == 0 and tree_status == 0, "Cannot extract actual xcresult counts/cases")
+        summary, tree = json.loads(summary_text), json.loads(tree_text)
+        save("xcresult-summary.json", summary)
+        save("xcresult-tests.json", tree)
+        require(status == 0, f"xcodebuild test failed ({status}); see Apple log and xcresult")
+        report = validate_tests(summary, tree, read("quality-test-inventory.json"), required_targets)
+        save("test-report.json", report)
+        print(json.dumps({key: value for key, value in report.items() if key != "required_quality_cases"}, indent=2))
 
 
 def build(_):
