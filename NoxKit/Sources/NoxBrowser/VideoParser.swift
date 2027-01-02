@@ -69,6 +69,174 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
     private var lastRuleSignature = ""
     private var activeNavigation: WKNavigation?
 
+    // The value type and no-op Release entry points let native XCTest (which does
+    // not define DEBUG) opt into a Debug package. No Release instance stores them.
+    struct LifecycleDiagnosticEvent {
+        let sequence: Int
+        let invocation: Int
+        let parent: Int?
+        let task: Int?
+        let origin: String
+        let operation: String
+        let boundary: String
+        let previousBoundary: String
+        let outcome: String
+        let entryDocument: UUID
+        let document: UUID
+        let evaluated: Int
+        let accepted: Int
+        let uptime: TimeInterval
+        let taskCancelled: Bool
+    }
+
+#if DEBUG
+    private enum LifecycleDiagnosticOutcome: String {
+        case incomplete, returned, rejected, cancelled, failed
+    }
+
+    @MainActor
+    private final class LifecycleDiagnosticSpan {
+        weak var owner: LifecycleDiagnostics?
+        let invocation: Int
+        let parent: Int?
+        let task: Int?
+        let origin: String
+        let operation: String
+        let entryDocument: UUID
+        var previousBoundary = "none"
+        var outcome = LifecycleDiagnosticOutcome.incomplete
+        var evaluated = 0
+        var accepted = 0
+
+        init(owner: LifecycleDiagnostics, invocation: Int, parent: Int?, task: Int?,
+             origin: String, operation: String, document: UUID) {
+            self.owner = owner
+            self.invocation = invocation
+            self.parent = parent
+            self.task = task
+            self.origin = origin
+            self.operation = operation
+            self.entryDocument = document
+        }
+
+        func record(_ boundary: StaticString, document: UUID) {
+            owner?.emit(self, boundary: String(describing: boundary), document: document)
+            previousBoundary = String(describing: boundary)
+        }
+
+        func end(document: UUID) {
+            record("end", document: document)
+            owner?.remove(self)
+        }
+
+        func fail(_ error: Error, document: UUID) {
+            outcome = error is CancellationError ? .cancelled : .failed
+            record("error", document: document)
+        }
+    }
+
+    @MainActor
+    private final class LifecycleDiagnostics {
+        var sink: (@MainActor (LifecycleDiagnosticEvent) -> Void)?
+        private var eventCount = 0
+        private var exhausted = false
+        private var invocationCount = 0
+        private var taskIdentifiers: [Int: Int] = [:]
+        private var stacks: [Int: [LifecycleDiagnosticSpan]] = [:]
+        private var enablingTask: Int?
+
+        init(sink: @escaping @MainActor (LifecycleDiagnosticEvent) -> Void) {
+            self.sink = sink
+            enablingTask = taskIdentifier()
+        }
+
+        func taskIdentifier() -> Int? {
+            guard sink != nil, !exhausted,
+                  let key = withUnsafeCurrentTask(body: { $0?.hashValue }) else { return nil }
+            // Only the hash is copied inside its valid scope; no unsafe task escapes.
+            // Ordinals are session-local hints, not proof against hash collisions.
+            if let known = taskIdentifiers[key] { return known }
+            guard taskIdentifiers.count < 32 else { return nil }
+            let identifier = taskIdentifiers.count + 1
+            taskIdentifiers[key] = identifier
+            return identifier
+        }
+
+        func begin(_ operation: StaticString, document: UUID, parentInvocation: Int? = nil) -> LifecycleDiagnosticSpan? {
+            guard sink != nil, !exhausted else { return nil }
+            guard eventCount < 256 else {
+                emit(nil, boundary: "budget.exhausted", document: document)
+                return nil
+            }
+            let task = taskIdentifier()
+            let parent = task.flatMap { stacks[$0]?.last }
+            let name = String(describing: operation)
+            let origin = name == "didFinish.task" ? "didFinish.task"
+                : parent?.origin ?? (task == nil ? "no.task" : task == enablingTask ? "enabling.task" : "other.task")
+            invocationCount += 1
+            let span = LifecycleDiagnosticSpan(owner: self, invocation: invocationCount,
+                                               parent: parentInvocation ?? parent?.invocation, task: task, origin: origin,
+                                               operation: name, document: document)
+            if let task { stacks[task, default: []].append(span) }
+            span.record("begin", document: document)
+            return span
+        }
+
+        func emit(_ span: LifecycleDiagnosticSpan?, boundary: String, document: UUID) {
+            guard let sink, !exhausted else { return }
+            let atLimit = eventCount == 256
+            if atLimit { exhausted = true }
+            eventCount += 1
+            sink(LifecycleDiagnosticEvent(
+                sequence: eventCount, invocation: span?.invocation ?? 0, parent: span?.parent,
+                task: span?.task, origin: span?.origin ?? "none", operation: span?.operation ?? "budget",
+                boundary: atLimit ? "budget.exhausted" : boundary,
+                previousBoundary: span?.previousBoundary ?? "none",
+                outcome: atLimit ? "incomplete" : span?.outcome.rawValue ?? "incomplete",
+                entryDocument: span?.entryDocument ?? document, document: document,
+                evaluated: span?.evaluated ?? 0, accepted: span?.accepted ?? 0,
+                uptime: ProcessInfo.processInfo.systemUptime, taskCancelled: Task.isCancelled
+            ))
+        }
+
+        func remove(_ span: LifecycleDiagnosticSpan) {
+            guard let task = span.task else { return }
+            stacks[task]?.removeAll { $0 === span }
+            if stacks[task]?.isEmpty == true { stacks.removeValue(forKey: task) }
+        }
+    }
+
+    private var lifecycleDiagnostics: LifecycleDiagnostics?
+#endif
+
+    func setLifecycleDiagnosticSink(_ sink: (@MainActor (LifecycleDiagnosticEvent) -> Void)?) {
+#if DEBUG
+        lifecycleDiagnostics?.sink = nil
+        lifecycleDiagnostics = sink.map { LifecycleDiagnostics(sink: $0) }
+#endif
+    }
+
+    func lifecycleDiagnosticTaskIdentifier() -> Int? {
+#if DEBUG
+        lifecycleDiagnostics?.taskIdentifier()
+#else
+        nil
+#endif
+    }
+
+#if DEBUG
+    private func diagnosticCheck(_ value: Bool, bit: Int, span: LifecycleDiagnosticSpan?) -> Bool {
+        span?.evaluated |= bit
+        if value { span?.accepted |= bit }
+        return value
+    }
+
+    private func diagnosticBinding<T>(_ value: T?, bit: Int, span: LifecycleDiagnosticSpan?) -> T? {
+        _ = diagnosticCheck(value != nil, bit: bit, span: span)
+        return value
+    }
+#endif
+
     private var ruleSignature: String {
         "\(registry.revision):\(sites.siteAvailabilityRevision):" + registry.parsers.map {
             "\($0.identifier)@\($0.pluginVersion ?? "builtin"):\(sites.isSiteEnabled($0.identifier))"
@@ -99,6 +267,45 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
 
     @discardableResult
     func synchronizeDocument() async throws -> PageBridgeState {
+#if DEBUG
+        let diagnostic = lifecycleDiagnostics?.begin("synchronize", document: documentID)
+        defer { diagnostic?.end(document: documentID) }
+        do {
+            let source = webView
+            let generation = documentID
+            let script = needsCaptureReset
+                ? "window.__noxInvalidateCapture && window.__noxInvalidateCapture()"
+                : "window.__noxPageState && window.__noxPageState()"
+            diagnostic?.record("javascript.begin", document: documentID)
+            let raw = try await source.evaluateJavaScript(script)
+            diagnostic?.record("javascript.end", document: documentID)
+            diagnostic?.record("identity.begin", document: documentID)
+            try pageIdentity.check(generation)
+            diagnostic?.record("identity.end", document: documentID)
+            needsCaptureReset = false
+            // Bits 1/2/4/8/16: source, suspension, loading, bridge binding, URL equality.
+            guard diagnosticCheck(source === webView, bit: 1, span: diagnostic),
+                  diagnosticCheck(!documentSuspended, bit: 2, span: diagnostic),
+                  diagnosticCheck(!isLoading, bit: 4, span: diagnostic),
+                  let live = diagnosticBinding(PageBridgeState(object: raw), bit: 8, span: diagnostic),
+                  diagnosticCheck(live.url == source.url, bit: 16, span: diagnostic) else {
+                diagnostic?.record("guard.rejected", document: documentID)
+                throw CancellationError()
+            }
+            diagnostic?.record("guard.accepted", document: documentID)
+            if live != documentState {
+                documentState = live
+                invalidateDocument()
+                currentURL = live.url
+                pageMatchesRule = activeParser(for: live.url) != nil
+            }
+            diagnostic?.outcome = .returned
+            return live
+        } catch {
+            diagnostic?.fail(error, document: documentID)
+            throw error
+        }
+#else
         let source = webView
         let generation = documentID
         let script = needsCaptureReset
@@ -116,6 +323,7 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
             pageMatchesRule = activeParser(for: live.url) != nil
         }
         return live
+#endif
     }
 
     private func makePageContext(state: PageBridgeState, generation: UUID) -> WKWebPageContext {
@@ -447,10 +655,36 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
     /// 返回本次新上报的条数。
     @discardableResult
     public func rescanPage(deep: Bool = true) async -> Int {
+#if DEBUG
+        let diagnostic = lifecycleDiagnostics?.begin("rescan", document: documentID)
+        defer { diagnostic?.end(document: documentID) }
+        diagnostic?.record("synchronize.begin", document: documentID)
+        let state: PageBridgeState
+        do {
+            state = try await synchronizeDocument()
+        } catch {
+            diagnostic?.fail(error, document: documentID)
+            return 0
+        }
+        diagnostic?.record("synchronize.end", document: documentID)
+        let page = makePageContext(state: state, generation: documentID)
+        diagnostic?.record("evaluate.begin", document: documentID)
+        let value: Any?
+        do {
+            value = try await page.evaluate("window.__MS_SNIFF__ ? window.__MS_SNIFF__(\(deep)) : 0")
+        } catch {
+            diagnostic?.fail(error, document: documentID)
+            return 0
+        }
+        diagnostic?.record("evaluate.end", document: documentID)
+        diagnostic?.outcome = .returned
+        return (value as? Int) ?? 0
+#else
         guard let state = try? await synchronizeDocument() else { return 0 }
         let page = makePageContext(state: state, generation: documentID)
         let value = try? await page.evaluate("window.__MS_SNIFF__ ? window.__MS_SNIFF__(\(deep)) : 0")
         return (value as? Int) ?? 0
+#endif
     }
 
     // MARK: - 站点开关
@@ -543,7 +777,19 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
     }
 
     public func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+#if DEBUG
+        let diagnostic = lifecycleDiagnostics?.begin("didStart", document: documentID)
+        defer { diagnostic?.end(document: documentID) }
+        // Bits 1/2/4: current WebView, active navigation, not suspended (where present).
+        guard diagnosticCheck(self.webView === webView, bit: 1, span: diagnostic) else {
+            diagnostic?.outcome = .rejected
+            diagnostic?.record("guard.rejected", document: documentID)
+            return
+        }
+        diagnostic?.record("guard.accepted", document: documentID)
+#else
         guard self.webView === webView else { return }
+#endif
         activeNavigation = navigation
         needsCaptureReset = false
         documentSuspended = false
@@ -559,19 +805,52 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
         }
         currentURL = webView.url
         pageMatchesRule = loadErrorMessage == nil && activeParser(for: webView.url) != nil
+#if DEBUG
+        diagnostic?.outcome = .returned
+#endif
     }
 
     /// 提交文档时同步历史项的失败状态，前进 / 后退同样经过此处。
     public func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+#if DEBUG
+        let diagnostic = lifecycleDiagnostics?.begin("didCommit", document: documentID)
+        defer { diagnostic?.end(document: documentID) }
+        // Bits 1/2/4: current WebView, active navigation, not suspended (where present).
+        guard diagnosticCheck(self.webView === webView, bit: 1, span: diagnostic),
+              diagnosticCheck(navigation === activeNavigation, bit: 2, span: diagnostic) else {
+            diagnostic?.outcome = .rejected
+            diagnostic?.record("guard.rejected", document: documentID)
+            return
+        }
+        diagnostic?.record("guard.accepted", document: documentID)
+#else
         guard self.webView === webView, navigation === activeNavigation else { return }
+#endif
         documentState = nil
         invalidateDocument()
         webView.alpha = 1
         restoreCurrentDocumentState(for: navigation)
+#if DEBUG
+        diagnostic?.outcome = .returned
+#endif
     }
 
     public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+#if DEBUG
+        let diagnostic = lifecycleDiagnostics?.begin("didFinish", document: documentID)
+        defer { diagnostic?.end(document: documentID) }
+        // Bits 1/2/4: current WebView, active navigation, not suspended (where present).
+        guard diagnosticCheck(self.webView === webView, bit: 1, span: diagnostic),
+              diagnosticCheck(navigation === activeNavigation, bit: 2, span: diagnostic),
+              diagnosticCheck(!documentSuspended, bit: 4, span: diagnostic) else {
+            diagnostic?.outcome = .rejected
+            diagnostic?.record("guard.rejected", document: documentID)
+            return
+        }
+        diagnostic?.record("guard.accepted", document: documentID)
+#else
         guard self.webView === webView, navigation === activeNavigation, !documentSuspended else { return }
+#endif
         webView.alpha = 1
         isLoading = false
         isUserInitiatedLoad = false
@@ -579,11 +858,41 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
         restoreCurrentDocumentState(for: navigation)
         pageReady = loadErrorMessage == nil
         failureNavigation = nil
+#if DEBUG
+        // Retain only the bounded session and value IDs, never the parser. Uninstall
+        // clears this session's sink even if the existing task has not started.
+        let taskDiagnostics = lifecycleDiagnostics
+        let taskDocument = documentID
+        let taskParent = diagnostic?.invocation
+#endif
         Task { @MainActor [weak self] in
+#if DEBUG
+            let diagnostic = taskDiagnostics?.begin("didFinish.task", document: taskDocument, parentInvocation: taskParent)
+            defer { diagnostic?.end(document: self?.documentID ?? taskDocument) }
+            guard let self else {
+                diagnostic?.outcome = .rejected
+                diagnostic?.record("guard.rejected", document: taskDocument)
+                return
+            }
+            diagnostic?.record("guard.accepted", document: self.documentID)
+            diagnostic?.record("synchronize.begin", document: self.documentID)
+#else
             guard let self else { return }
+#endif
             _ = try? await self.synchronizeDocument()
+#if DEBUG
+            diagnostic?.record("synchronize.end", document: self.documentID)
+            diagnostic?.record("rescan.begin", document: self.documentID)
+#endif
             _ = await self.rescanPage()
+#if DEBUG
+            diagnostic?.record("rescan.end", document: self.documentID)
+            diagnostic?.outcome = .returned
+#endif
         }
+#if DEBUG
+        diagnostic?.record("task.created", document: documentID)
+#endif
 
         // 新导航会丢弃前进历史，随之释放对应的失败记录。
         let history = webView.backForwardList
@@ -594,6 +903,9 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
         if let url = webView.url {
             LogStore.shared.info("loaded \(url.absoluteString)")
         }
+#if DEBUG
+        diagnostic?.outcome = .returned
+#endif
     }
 
     private func restoreCurrentDocumentState(for navigation: WKNavigation? = nil) {

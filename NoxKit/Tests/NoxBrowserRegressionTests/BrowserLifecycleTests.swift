@@ -43,6 +43,9 @@ private final class ControlledParser: VideoSiteParser {
 private final class LifecycleTrace {
     // Separate budgets keep state notifications from hiding await/cleanup boundaries.
     private let identity: String
+    // XCTest-only opt-in; the native test target does not define DEBUG.
+    private let parserIdentity = UUID().uuidString
+    private var parserDiagnosticCount = 0
     private let started = ProcessInfo.processInfo.systemUptime
     private weak var parser: VideoParser?
     private var subscriptions: [AnyCancellable] = []
@@ -64,6 +67,9 @@ private final class LifecycleTrace {
 
     func attach(_ parser: VideoParser) {
         self.parser = parser
+        parser.setLifecycleDiagnosticSink { [weak self] event in
+            self?.parserDiagnostic(event)
+        }
         // Published values are willSet observations, not navigation delegate callbacks.
         subscriptions = [
             parser.$pageReady.dropFirst().sink { [weak self] value in
@@ -109,12 +115,32 @@ private final class LifecycleTrace {
 
     func finish(failures: Int?) {
         guard !finished else { return }
+        parser?.setLifecycleDiagnosticSink(nil)
         subscriptions.forEach { $0.cancel() }
         subscriptions.removeAll()
         // One reserved terminal record survives either budget being exhausted.
         write("case.end", value: failures.map(String.init) ?? "unknown")
         finished = true
         parser = nil
+    }
+
+    private func parserDiagnostic(_ event: VideoParser.LifecycleDiagnosticEvent) {
+        guard !finished, parserDiagnosticCount < 257 else { return }
+        parserDiagnosticCount += 1
+        var fields: [String: Any] = [
+            "case": identity, "parser": parserIdentity, "seq": event.sequence,
+            "invocation": event.invocation, "origin": event.origin, "operation": event.operation,
+            "event": event.boundary, "previous_boundary": event.previousBoundary, "outcome": event.outcome,
+            "entry_document": event.entryDocument.uuidString, "document": event.document.uuidString,
+            "evaluated": event.evaluated, "accepted": event.accepted, "task_cancelled": event.taskCancelled,
+            "elapsed_ms": (event.uptime - started) * 1000, "uptime_ms": event.uptime * 1000,
+            "load": loadNumber, "last_phase": lastPhase
+        ]
+        fields["parent"] = event.parent
+        fields["task"] = event.task
+        if let data = try? JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys]) {
+            print("NOX_PARSER_TRACE " + String(decoding: data, as: UTF8.self))
+        }
     }
 
     private func fixtureTag(_ url: URL?) -> String {
@@ -133,6 +159,10 @@ private final class LifecycleTrace {
             "phase_events": phaseCount, "observation_events": observationCount,
             "dropped_phases": droppedPhases, "dropped_observations": droppedObservations
         ]
+        fields["parser"] = parserIdentity
+        fields["parser_diagnostic_events"] = parserDiagnosticCount
+        fields["uptime_ms"] = ProcessInfo.processInfo.systemUptime * 1000
+        fields["task"] = parser?.lifecycleDiagnosticTaskIdentifier()
         if let parser {
             let view = parser.browserWebView
             fields["ready"] = parser.pageReady
