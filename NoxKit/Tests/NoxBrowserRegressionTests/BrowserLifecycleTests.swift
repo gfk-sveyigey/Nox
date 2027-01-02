@@ -40,137 +40,368 @@ private final class ControlledParser: VideoSiteParser {
 }
 
 @MainActor
+private final class LifecycleTrace {
+    // Separate budgets keep state notifications from hiding await/cleanup boundaries.
+    private let identity: String
+    private let started = ProcessInfo.processInfo.systemUptime
+    private weak var parser: VideoParser?
+    private var subscriptions: [AnyCancellable] = []
+    private var phaseCount = 0
+    private var observationCount = 0
+    private var droppedPhases = 0
+    private var droppedObservations = 0
+    private var sequence = 0
+    private var loadNumber = 0
+    private var fixture = "none"
+    private var navigationID = "none"
+    private var lastPhase = "case.begin"
+    private var finished = false
+
+    init(_ method: String) {
+        identity = "NoxBrowserRegressionTests/BrowserLifecycleTests/" + String(method.prefix(128))
+        mark("case.begin")
+    }
+
+    func attach(_ parser: VideoParser) {
+        self.parser = parser
+        // Published values are willSet observations, not navigation delegate callbacks.
+        subscriptions = [
+            parser.$pageReady.dropFirst().sink { [weak self] value in
+                self?.observed("published.pageReady", value: String(value))
+            },
+            parser.$isLoading.dropFirst().sink { [weak self] value in
+                self?.observed("published.isLoading", value: String(value))
+            },
+            parser.$documentID.dropFirst().sink { [weak self] value in
+                self?.observed("published.documentID", value: value.uuidString)
+            }
+        ]
+        mark("observers.attached")
+    }
+
+    func beginLoad(_ path: String) {
+        loadNumber += 1
+        fixture = ["a", "b", "watch"].contains(path) ? path : "other"
+        navigationID = "none"
+        mark("load.begin")
+    }
+
+    func returnedNavigation(_ navigation: WKNavigation?) {
+        // Retain only the returned token's identity, never the navigation object.
+        navigationID = navigation.map { String(describing: ObjectIdentifier($0)) } ?? "nil"
+        mark("load.request.returned")
+    }
+
+    func mark(_ phase: String, value: String = "") {
+        guard !finished else { return }
+        guard phaseCount < 96 else { droppedPhases += 1; return }
+        phaseCount += 1
+        lastPhase = String(phase.prefix(64))
+        write(lastPhase, value: String(value.prefix(80)))
+    }
+
+    func observed(_ event: String, value: String) {
+        guard !finished else { return }
+        guard observationCount < 32 else { droppedObservations += 1; return }
+        observationCount += 1
+        write(event, value: String(value.prefix(80)))
+    }
+
+    func finish(failures: Int?) {
+        guard !finished else { return }
+        subscriptions.forEach { $0.cancel() }
+        subscriptions.removeAll()
+        // One reserved terminal record survives either budget being exhausted.
+        write("case.end", value: failures.map(String.init) ?? "unknown")
+        finished = true
+        parser = nil
+    }
+
+    private func fixtureTag(_ url: URL?) -> String {
+        guard let url else { return "nil" }
+        guard url.scheme == "https", url.host == "allowed.test" else { return "other" }
+        return ["/a", "/b", "/watch"].contains(url.path) ? url.path : "other"
+    }
+
+    private func write(_ event: String, value: String = "") {
+        sequence += 1
+        var fields: [String: Any] = [
+            "case": identity, "seq": sequence, "event": String(event.prefix(64)),
+            "elapsed_ms": (ProcessInfo.processInfo.systemUptime - started) * 1000,
+            "load": loadNumber, "fixture": fixture, "navigation": navigationID,
+            "value": value, "last_phase": lastPhase, "observers": subscriptions.count,
+            "phase_events": phaseCount, "observation_events": observationCount,
+            "dropped_phases": droppedPhases, "dropped_observations": droppedObservations
+        ]
+        if let parser {
+            let view = parser.browserWebView
+            fields["ready"] = parser.pageReady
+            fields["parser_loading"] = parser.isLoading
+            fields["web_loading"] = view.isLoading
+            fields["progress"] = view.estimatedProgress.isFinite ? view.estimatedProgress : -1
+            fields["document"] = parser.documentID.uuidString
+            fields["parser_url"] = fixtureTag(parser.currentURL)
+            fields["web_url"] = fixtureTag(view.url)
+            fields["has_load_error"] = parser.loadErrorMessage != nil
+            fields["delegate_is_parser"] = view.navigationDelegate === parser
+        }
+        if let data = try? JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys]) {
+            print("NOX_LIFECYCLE_TRACE " + String(decoding: data, as: UTF8.self))
+        }
+    }
+}
+
+@MainActor
 final class BrowserLifecycleTests: XCTestCase {
-    private func waitForPrerequisite(_ expectation: XCTestExpectation) async -> Bool {
+    private func waitForPrerequisite(_ expectation: XCTestExpectation, trace: LifecycleTrace) async -> Bool {
+        trace.mark("prerequisite.wait.begin")
         let result = await XCTWaiter.fulfillment(of: [expectation], timeout: 5)
+        trace.mark("prerequisite.wait.end", value: String(describing: result))
         XCTAssertEqual(result, .completed, "Prerequisite not met: \(expectation.expectationDescription)")
         return result == .completed
     }
 
-    private func load(_ parser: VideoParser, _ path: String) async -> Bool {
+    private func load(_ parser: VideoParser, _ path: String, trace: LifecycleTrace) async -> Bool {
+        trace.beginLoad(path)
+        defer { trace.mark("load.exit") }
         let ready = expectation(description: "synthetic document ready: \(path)")
         var observation: AnyCancellable?
-        defer { observation?.cancel() }
-        observation = parser.$pageReady.dropFirst().filter { $0 }.prefix(1).sink { _ in ready.fulfill() }
-        parser.browserWebView.loadSimulatedRequest(URLRequest(url: URL(string: "https://allowed.test/" + path)!),
-                                                   responseHTML: "<html><title>Synthetic</title><body>Fixture</body></html>")
-        guard await waitForPrerequisite(ready) else { return false }
+        defer {
+            observation?.cancel()
+            trace.mark("load.ready-observer.cancel.deferred")
+        }
+        observation = parser.$pageReady.dropFirst().filter { $0 }.prefix(1).sink { _ in
+            ready.fulfill()
+            trace.observed("ready.expectation.fulfilled", value: "true")
+        }
+        trace.mark("load.ready-observer.installed")
+        trace.mark("load.request.begin")
+        trace.returnedNavigation(parser.browserWebView.loadSimulatedRequest(URLRequest(url: URL(string: "https://allowed.test/" + path)!),
+                                                   responseHTML: "<html><title>Synthetic</title><body>Fixture</body></html>"))
+        guard await waitForPrerequisite(ready, trace: trace) else { return false }
         observation?.cancel()
         observation = nil
+        trace.mark("load.ready-observer.cancel.success")
+        trace.mark("load.rescan.1.begin")
         _ = await parser.rescanPage()
+        trace.mark("load.rescan.1.end")
+        trace.mark("load.rescan.2.begin")
         _ = await parser.rescanPage()
+        trace.mark("load.rescan.2.end")
         return true
     }
 
-    private func waitForEntry(_ gate: TestGate<Void>) async -> Bool {
-        defer { gate.onOpen = nil }
+    private func waitForEntry(_ gate: TestGate<Void>, trace: LifecycleTrace) async -> Bool {
+        trace.mark("entry.begin")
+        defer {
+            gate.onOpen = nil
+            trace.mark("entry.callback.cleared")
+        }
         if gate.isOpen { return true }
         let entered = expectation(description: "controlled asynchronous operation entered")
-        gate.onOpen = { entered.fulfill() }
-        return await waitForPrerequisite(entered)
+        gate.onOpen = {
+            entered.fulfill()
+            trace.observed("entry.expectation.fulfilled", value: "true")
+        }
+        return await waitForPrerequisite(entered, trace: trace)
     }
 
-    private func cleanUp(_ parser: VideoParser, controlled: ControlledParser) {
+    private func cleanUp(_ parser: VideoParser, controlled: ControlledParser, trace: LifecycleTrace) {
+        trace.mark("cleanup.begin")
         parser.suspendDocument()
+        trace.mark("cleanup.suspended")
         controlled.entered.onOpen = nil
         controlled.finish.onOpen = nil
+        trace.mark("cleanup.callbacks.cleared")
         controlled.finish.open(())
+        trace.mark("cleanup.finish.opened")
     }
 
     func testSlowAThenBThenADoesNotPopulateReturnedACache() async throws {
+        let trace = LifecycleTrace(#function)
+        defer { trace.finish(failures: testRun?.failureCount) }
+        trace.mark("fixture.construct.begin")
         let controlled = ControlledParser(slowFirst: true)
         let registry = VideoSiteParserRegistry(parsers: [controlled])
         let parser = VideoParser(sites: SiteFlags(), registry: registry, websiteDataStore: .nonPersistent())
-        defer { cleanUp(parser, controlled: controlled) }
-        guard await load(parser, "a") else { return }
+        trace.attach(parser)
+        trace.mark("fixture.construct.end")
+        defer { cleanUp(parser, controlled: controlled, trace: trace) }
+        guard await load(parser, "a", trace: trace) else { return }
         let firstGeneration = parser.documentID
-        let first = Task { @MainActor in try await parser.parseCurrentPage() }
-        defer { first.cancel() }
-        guard await waitForEntry(controlled.entered) else { return }
-        guard await load(parser, "b") else { return }
-        guard await load(parser, "a") else { return }
+        trace.mark("pending.create")
+        let first = Task { @MainActor in
+            trace.mark("pending.parse.begin")
+            defer { trace.mark("pending.parse.exit") }
+            return try await parser.parseCurrentPage()
+        }
+        defer { first.cancel(); trace.mark("pending.cancel") }
+        guard await waitForEntry(controlled.entered, trace: trace) else { return }
+        guard await load(parser, "b", trace: trace) else { return }
+        guard await load(parser, "a", trace: trace) else { return }
         controlled.finish.open(())
-        do { _ = try await first.value; XCTFail("Old A must be cancelled") } catch { }
+        trace.mark("finish.opened")
+        trace.mark("pending.value.begin")
+        do {
+            _ = try await first.value
+            trace.mark("pending.value.returned")
+            XCTFail("Old A must be cancelled")
+        } catch { trace.mark("pending.value.threw") }
+        trace.mark("fresh.parse.begin")
         let fresh = try await parser.parseCurrentPage()
+        trace.mark("fresh.parse.end")
         XCTAssertNotEqual(fresh.sourceDocumentID, firstGeneration)
         XCTAssertEqual(fresh.sourceDocumentID, parser.documentID)
         XCTAssertEqual(controlled.calls, 2)
+        trace.mark("cached.parse.begin")
         _ = try await parser.parseCurrentPage()
+        trace.mark("cached.parse.end")
         XCTAssertEqual(controlled.calls, 2, "Only the current generation may be cached")
     }
 
     func testSameIDPluginUpdateCancelsOldTaskAndInvalidatesCache() async throws {
+        let trace = LifecycleTrace(#function)
+        defer { trace.finish(failures: testRun?.failureCount) }
+        trace.mark("fixture.construct.begin")
         let old = ControlledParser(slowFirst: true)
         let registry = VideoSiteParserRegistry(parsers: [old])
         let parser = VideoParser(sites: SiteFlags(), registry: registry, websiteDataStore: .nonPersistent())
-        defer { cleanUp(parser, controlled: old) }
-        guard await load(parser, "watch") else { return }
-        let pending = Task { @MainActor in try await parser.parseCurrentPage() }
-        defer { pending.cancel() }
-        guard await waitForEntry(old.entered) else { return }
+        trace.attach(parser)
+        trace.mark("fixture.construct.end")
+        defer { cleanUp(parser, controlled: old, trace: trace) }
+        guard await load(parser, "watch", trace: trace) else { return }
+        trace.mark("pending.create")
+        let pending = Task { @MainActor in
+            trace.mark("pending.parse.begin")
+            defer { trace.mark("pending.parse.exit") }
+            return try await parser.parseCurrentPage()
+        }
+        defer { pending.cancel(); trace.mark("pending.cancel") }
+        guard await waitForEntry(old.entered, trace: trace) else { return }
+        trace.mark("rules.change.begin")
         let updated = ControlledParser(version: "2")
         registry.setParsers([updated])
         parser.refreshSiteRules()
+        trace.mark("rules.change.end")
         old.finish.open(())
-        do { _ = try await pending.value; XCTFail("The replaced plugin must not publish") } catch { }
+        trace.mark("finish.opened")
+        trace.mark("pending.value.begin")
+        do {
+            _ = try await pending.value
+            trace.mark("pending.value.returned")
+            XCTFail("The replaced plugin must not publish")
+        } catch { trace.mark("pending.value.threw") }
+        trace.mark("case.rescan.begin")
         _ = await parser.rescanPage()
+        trace.mark("case.rescan.end")
+        trace.mark("fresh.parse.begin")
         let result = try await parser.parseCurrentPage()
+        trace.mark("fresh.parse.end")
         XCTAssertEqual(result.variants.first?.quality, "2")
     }
 
     func testRegistryMoveChangesWinnerAndCancelsOutstandingOldOrder() async throws {
+        let trace = LifecycleTrace(#function)
+        defer { trace.finish(failures: testRun?.failureCount) }
+        trace.mark("fixture.construct.begin")
         let first = ControlledParser(identifier: "test.first", slowFirst: true)
         let second = ControlledParser(identifier: "test.second", version: "second")
         let registry = VideoSiteParserRegistry(parsers: [first, second])
         let parser = VideoParser(sites: SiteFlags(), registry: registry, websiteDataStore: .nonPersistent())
-        defer { cleanUp(parser, controlled: first) }
-        guard await load(parser, "watch") else { return }
-        let pending = Task { @MainActor in try await parser.parseCurrentPage() }
-        defer { pending.cancel() }
-        guard await waitForEntry(first.entered) else { return }
+        trace.attach(parser)
+        trace.mark("fixture.construct.end")
+        defer { cleanUp(parser, controlled: first, trace: trace) }
+        guard await load(parser, "watch", trace: trace) else { return }
+        trace.mark("pending.create")
+        let pending = Task { @MainActor in
+            trace.mark("pending.parse.begin")
+            defer { trace.mark("pending.parse.exit") }
+            return try await parser.parseCurrentPage()
+        }
+        defer { pending.cancel(); trace.mark("pending.cancel") }
+        guard await waitForEntry(first.entered, trace: trace) else { return }
+        trace.mark("rules.change.begin")
         registry.move(fromOffsets: IndexSet(integer: 1), toOffset: 0)
         parser.refreshSiteRules()
+        trace.mark("rules.change.end")
         first.finish.open(())
-        do { _ = try await pending.value; XCTFail("The old priority order must not publish") } catch { }
+        trace.mark("finish.opened")
+        trace.mark("pending.value.begin")
+        do {
+            _ = try await pending.value
+            trace.mark("pending.value.returned")
+            XCTFail("The old priority order must not publish")
+        } catch { trace.mark("pending.value.threw") }
+        trace.mark("case.rescan.begin")
         _ = await parser.rescanPage()
+        trace.mark("case.rescan.end")
+        trace.mark("fresh.parse.begin")
         let result = try await parser.parseCurrentPage()
+        trace.mark("fresh.parse.end")
         XCTAssertEqual(result.variants.first?.quality, "second")
     }
 
     func testDisabledParserAndHomeInvalidateOutstandingResults() async throws {
+        let trace = LifecycleTrace(#function)
+        defer { trace.finish(failures: testRun?.failureCount) }
+        trace.mark("fixture.construct.begin")
         let controlled = ControlledParser(slowFirst: true)
         let flags = SiteFlags()
         let registry = VideoSiteParserRegistry(parsers: [controlled])
         let parser = VideoParser(sites: flags, registry: registry, websiteDataStore: .nonPersistent())
-        defer { cleanUp(parser, controlled: controlled) }
-        guard await load(parser, "watch") else { return }
+        trace.attach(parser)
+        trace.mark("fixture.construct.end")
+        defer { cleanUp(parser, controlled: controlled, trace: trace) }
+        guard await load(parser, "watch", trace: trace) else { return }
         let generation = parser.documentID
-        let pending = Task { @MainActor in try await parser.parseCurrentPage() }
-        defer { pending.cancel() }
-        guard await waitForEntry(controlled.entered) else { return }
+        trace.mark("pending.create")
+        let pending = Task { @MainActor in
+            trace.mark("pending.parse.begin")
+            defer { trace.mark("pending.parse.exit") }
+            return try await parser.parseCurrentPage()
+        }
+        defer { pending.cancel(); trace.mark("pending.cancel") }
+        guard await waitForEntry(controlled.entered, trace: trace) else { return }
+        trace.mark("rules.change.begin")
         flags.enabled = false
         flags.siteAvailabilityRevision += 1
         XCTAssertFalse(parser.isCurrentDocument(generation), "Disable is effective before a SwiftUI onChange callback")
         parser.refreshSiteRules()
+        trace.mark("rules.change.end")
         parser.suspendDocument()
         controlled.finish.open(())
-        do { _ = try await pending.value; XCTFail("Home must reject a late result") } catch { }
+        trace.mark("finish.opened")
+        trace.mark("pending.value.begin")
+        do {
+            _ = try await pending.value
+            trace.mark("pending.value.returned")
+            XCTFail("Home must reject a late result")
+        } catch { trace.mark("pending.value.threw") }
         XCTAssertFalse(parser.canParseCurrentPage)
         XCTAssertFalse(parser.isCurrentDocument(generation))
     }
 
     func testSPAAToBToAInvalidatesLiveContextBeforeQueuedBridgeDelivery() async throws {
+        let trace = LifecycleTrace(#function)
+        defer { trace.finish(failures: testRun?.failureCount) }
+        trace.mark("fixture.construct.begin")
         let controlled = ControlledParser()
         let parser = VideoParser(sites: SiteFlags(), registry: VideoSiteParserRegistry(parsers: [controlled]),
                                  websiteDataStore: .nonPersistent())
-        defer { cleanUp(parser, controlled: controlled) }
-        guard await load(parser, "a") else { return }
+        trace.attach(parser)
+        trace.mark("fixture.construct.end")
+        defer { cleanUp(parser, controlled: controlled, trace: trace) }
+        guard await load(parser, "a", trace: trace) else { return }
         let generation = parser.documentID
+        trace.mark("spa.javascript.begin")
         _ = try await parser.browserWebView.evaluateJavaScript("history.pushState({}, '', '/b'); history.pushState({}, '', '/a');")
+        trace.mark("spa.javascript.end")
+        trace.mark("document.validate.begin")
         do {
             try await parser.validateDocument(generation)
+            trace.mark("document.validate.returned")
             XCTFail("Returning to the same URL cannot revive the original route")
-        } catch { }
+        } catch { trace.mark("document.validate.threw") }
         XCTAssertFalse(parser.isCurrentDocument(generation))
     }
 }
