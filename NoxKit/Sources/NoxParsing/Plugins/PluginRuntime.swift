@@ -25,6 +25,202 @@ final class PluginRuntime: NSObject {
         }
     }
 
+    // Value-only API remains visible to native XCTest clients without DEBUG.
+    struct PassiveDiagnosticEvent {
+        var runtime = 0
+        var adapter = 0
+        var call = 0
+        var session: UUID?
+        var sandbox = 0
+        var deadline: UUID?
+        var evaluation: UUID?
+        var navigation: Int?
+        var phase = "none"
+        var stage = "none"
+        var tag = "none"
+        var result = "none"
+        var evaluated = 0
+        var accepted = 0
+        var sessionMatches = false
+        var viewMatches: Bool?
+        var navigationMatches: Bool?
+        var hasView = false
+        var hasWaiter = false
+        var evaluations = 0
+        var pageWaiters = 0
+        var errorDomain: String?
+        var errorCode: Int?
+        var underlyingDomain: String?
+        var underlyingCode: Int?
+        var uptime: TimeInterval = 0
+        var taskCancelled = false
+    }
+
+#if DEBUG
+    @MainActor
+    final class PassiveDiagnostics {
+        var sink: (@MainActor (PassiveDiagnosticEvent) -> Void)?
+        let runtime: Int
+        let adapter: Int
+        let callOffset: Int
+        private var count = 0
+        private var exhausted = false
+        private(set) var calls = 0
+        private(set) var sandbox = 0
+        private var sessions: [UUID: Int] = [:]
+        var finishingSession: UUID?
+        private var navigations: [ObjectIdentifier: Int] = [:]
+        private var sandboxes: [UUID: Int] = [:]
+        private var loadNavigations: [UUID: Int] = [:]
+        private var views: [ObjectIdentifier: (session: UUID, sandbox: Int)] = [:]
+
+        init(runtime: Int, adapter: Int, callOffset: Int,
+             sink: @escaping @MainActor (PassiveDiagnosticEvent) -> Void) {
+            self.runtime = runtime
+            self.adapter = adapter
+            self.callOffset = callOffset
+            self.sink = sink
+        }
+
+        func deactivate() {
+            sink = nil
+            sessions.removeAll(); navigations.removeAll(); views.removeAll()
+            sandboxes.removeAll(); loadNavigations.removeAll(); finishingSession = nil
+        }
+
+        func beginCall(_ session: UUID? = nil) -> Int {
+            guard sink != nil, calls < 2 else { return 0 }
+            calls += 1
+            if let session, sessions.count < 2 { sessions[session] = calls + callOffset }
+            return calls + callOffset
+        }
+
+        func beginSandbox(session: UUID) {
+            guard sink != nil, sandbox < 2 else { return }
+            sandbox += 1
+            sandboxes[session] = sandbox
+        }
+
+        func register(_ view: WKWebView, session: UUID) {
+            guard sink != nil, views.count < 2 else { return }
+            views[ObjectIdentifier(view)] = (session, sandbox)
+        }
+
+        func context(_ view: WKWebView) -> (session: UUID, sandbox: Int)? {
+            guard sink != nil else { return nil }
+            return views[ObjectIdentifier(view)]
+        }
+
+        func navigation(_ navigation: WKNavigation?) -> Int? {
+            guard sink != nil, let navigation else { return nil }
+            let key = ObjectIdentifier(navigation)
+            if let known = navigations[key] { return known }
+            guard navigations.count < 8 else { return 0 }
+            let id = navigations.count + 1
+            navigations[key] = id
+            return id
+        }
+
+        func loadedNavigation(_ navigation: WKNavigation?, session: UUID) {
+            guard sink != nil, loadNavigations.count < 2, let id = self.navigation(navigation) else { return }
+            loadNavigations[session] = id
+        }
+
+        func navigationMatches(_ id: Int?, session: UUID?) -> Bool? {
+            guard let id, let session, let loaded = loadNavigations[session] else { return nil }
+            return id == loaded
+        }
+
+        static func check(_ value: Bool, bit: Int, evaluated: inout Int, accepted: inout Int) -> Bool {
+            evaluated |= bit
+            if value { accepted |= bit }
+            return value
+        }
+
+        private static func domain(_ value: String) -> String {
+            // ASCII-only, bounded even if NSError supplies control characters.
+            String(value.unicodeScalars.prefix(64).map {
+                (48...57).contains($0.value) || (65...90).contains($0.value) ||
+                (97...122).contains($0.value) || "._<>-()".unicodeScalars.contains($0) ? Character($0) : "_"
+            })
+        }
+
+        func record(_ phase: StaticString, session: UUID? = nil, call: Int? = nil,
+                    stage: Stage? = nil, deadline: UUID? = nil, evaluation: UUID? = nil,
+                    tag: StaticString = "none", result: StaticString = "none", navigation: Int? = nil,
+                    sandbox: Int? = nil, evaluated: Int = 0, accepted: Int = 0,
+                    sessionMatches: Bool = false, viewMatches: Bool? = nil, navigationMatches: Bool? = nil,
+                    hasView: Bool = false, hasWaiter: Bool = false,
+                    evaluations: Int = 0, pageWaiters: Int = 0, error: Error? = nil) {
+            guard let sink, !exhausted else { return }
+            // 255 ordinary + one exhausted record; the test reserves case.end separately.
+            let atLimit = count == 255
+            if atLimit { exhausted = true }
+            count += 1
+            var event = PassiveDiagnosticEvent()
+            event.runtime = runtime; event.adapter = adapter
+            event.call = call ?? session.flatMap { sessions[$0] } ?? 0
+            event.session = session; event.sandbox = sandbox ?? session.flatMap { sandboxes[$0] } ?? 0
+            event.deadline = deadline; event.evaluation = evaluation; event.navigation = navigation
+            event.phase = atLimit ? "budget.exhausted" : String(describing: phase)
+            event.stage = stage.map { $0 == .prepare ? "prepare" : "parse" } ?? "none"
+            event.tag = String(describing: tag); event.result = String(describing: result)
+            event.evaluated = evaluated; event.accepted = accepted
+            event.viewMatches = viewMatches; event.navigationMatches = navigationMatches
+            event.sessionMatches = sessionMatches; event.hasView = hasView; event.hasWaiter = hasWaiter
+            event.evaluations = evaluations; event.pageWaiters = pageWaiters
+            if !atLimit, let error {
+                let ns = error as NSError
+                event.errorDomain = Self.domain(ns.domain); event.errorCode = ns.code
+                if let nested = ns.userInfo[NSUnderlyingErrorKey] as? NSError {
+                    event.underlyingDomain = Self.domain(nested.domain); event.underlyingCode = nested.code
+                }
+            }
+            event.uptime = ProcessInfo.processInfo.systemUptime
+            event.taskCancelled = Task.isCancelled
+            sink(event)
+        }
+    }
+
+    private var passiveDiagnostics: PassiveDiagnostics?
+
+    private func passiveRecord(_ phase: StaticString, session: UUID? = nil, stage: Stage? = nil,
+                               deadline: UUID? = nil, evaluation: UUID? = nil,
+                               tag: StaticString = "none", result: StaticString = "none",
+                               evaluated: Int = 0, accepted: Int = 0, error: Error? = nil) {
+        passiveDiagnostics?.record(phase, session: session, stage: stage, deadline: deadline,
+            evaluation: evaluation, tag: tag, result: result, evaluated: evaluated, accepted: accepted,
+            sessionMatches: session != nil && parseSession == session, hasView: webView != nil,
+            hasWaiter: loadContinuation != nil, evaluations: evaluations.count,
+            pageWaiters: pageOperations.count, error: error)
+    }
+
+    private func passiveNavigation(_ phase: StaticString, view: WKWebView, navigation: WKNavigation? = nil,
+                                   result: StaticString = "none", evaluated: Int = 0, accepted: Int = 0,
+                                   error: Error? = nil) {
+        guard let diagnostic = passiveDiagnostics, diagnostic.sink != nil else { return }
+        let context = diagnostic.context(view)
+        let navigationID = diagnostic.navigation(navigation)
+        diagnostic.record(phase, session: context?.session, result: result,
+            navigation: navigationID, sandbox: context?.sandbox,
+            evaluated: evaluated, accepted: accepted,
+            sessionMatches: context?.session != nil && context?.session == parseSession,
+            viewMatches: self.webView === view,
+            navigationMatches: diagnostic.navigationMatches(navigationID, session: context?.session),
+            hasView: webView != nil, hasWaiter: loadContinuation != nil,
+            evaluations: evaluations.count, pageWaiters: pageOperations.count, error: error)
+    }
+#endif
+
+    func setPassiveDiagnosticSink(runtime: Int = 1, adapter: Int = 0, callOffset: Int = 0,
+                                  _ sink: (@MainActor (PassiveDiagnosticEvent) -> Void)?) {
+#if DEBUG
+        passiveDiagnostics?.deactivate()
+        passiveDiagnostics = sink.map { PassiveDiagnostics(runtime: runtime, adapter: adapter,
+                                                           callOffset: callOffset, sink: $0) }
+#endif
+    }
+
     private static let handlerName = "nox"
     private static let maxResponseBytes = 16 * 1024 * 1024
     private static let maxTotalBytes = 32 * 1024 * 1024
@@ -55,11 +251,26 @@ final class PluginRuntime: NSObject {
     }
 
     private func finish(_ session: UUID, with result: Result<[VideoVariant], Error>) {
+#if DEBUG
+        passiveRecord("finish.enter", session: session)
+        var evaluated = 0, accepted = 0
+        guard PassiveDiagnostics.check(parseSession == session, bit: 1, evaluated: &evaluated, accepted: &accepted),
+              let continuation = parseContinuation else {
+            passiveRecord("finish.rejected", session: session, evaluated: evaluated, accepted: accepted)
+            return
+        }
+        passiveRecord("finish.accepted", session: session, evaluated: evaluated, accepted: accepted)
+#else
         guard parseSession == session, let continuation = parseContinuation else { return }
+#endif
         // Invalidate first: draining a waiter or receiving an old WebKit callback
         // must never complete or tear down the next invocation.
         parseSession = nil
         parseContinuation = nil
+#if DEBUG
+        passiveDiagnostics?.finishingSession = session
+        passiveRecord("finish.invalidated", session: session)
+#endif
         currentPage = nil
         deadlineID = nil
         deadlineTask?.cancel()
@@ -75,13 +286,25 @@ final class PluginRuntime: NSObject {
         let pageWaiters = Array(pageOperations.values)
         pageOperations.removeAll()
         tearDown()
+#if DEBUG
+        passiveDiagnostics?.record("waiters.drain.begin", session: session, hasWaiter: load != nil,
+                                   evaluations: pending.count, pageWaiters: pageWaiters.count)
+#endif
         load?.resume(throwing: CancellationError())
         for waiter in pending { waiter.resume(throwing: CancellationError()) }
         for waiter in pageWaiters {
             waiter.task.cancel()
             waiter.cancel()
         }
+#if DEBUG
+        passiveRecord("waiters.drain.end", session: session)
+        passiveRecord("outer.resume.begin", session: session)
+#endif
         continuation.resume(with: result)
+#if DEBUG
+        passiveRecord("outer.resume.end", session: session)
+        passiveDiagnostics?.finishingSession = nil
+#endif
     }
 
     /// A page capability may itself be waiting on WebKit. Its independent work
@@ -117,13 +340,47 @@ final class PluginRuntime: NSObject {
         let id = UUID()
         deadlineID = id
         let delay = stage == .prepare ? deadlines.prepare : deadlines.parse
+#if DEBUG
+        let diagnostic = passiveDiagnostics
+        passiveRecord("deadline.arm", session: session, stage: stage, deadline: id)
+#endif
         // This unstructured timer never joins a WebKit operation. A synchronous
         // JS loop cannot prevent it from resuming the native caller.
         deadlineTask = Task { @MainActor [weak self] in
-            do { try await Task.sleep(for: delay) } catch { return }
+#if DEBUG
+            diagnostic?.record("deadline.task.enter", session: session, stage: stage, deadline: id)
+            diagnostic?.record("deadline.sleep.begin", session: session, stage: stage, deadline: id)
+#endif
+            do { try await Task.sleep(for: delay) } catch {
+#if DEBUG
+                diagnostic?.record("deadline.sleep.cancelled", session: session, stage: stage, deadline: id)
+#endif
+                return
+            }
+#if DEBUG
+            diagnostic?.record("deadline.wake", session: session, stage: stage, deadline: id)
+            var evaluated = 0, accepted = 0
+            guard let self,
+                  PassiveDiagnostics.check(self.parseSession == session, bit: 1, evaluated: &evaluated, accepted: &accepted),
+                  PassiveDiagnostics.check(self.deadlineID == id, bit: 2, evaluated: &evaluated, accepted: &accepted) else {
+                diagnostic?.record("deadline.rejected", session: session, stage: stage, deadline: id,
+                                   evaluated: evaluated, accepted: accepted)
+                return
+            }
+            self.passiveRecord("deadline.accepted", session: session, stage: stage, deadline: id,
+                               evaluated: evaluated, accepted: accepted)
+#else
             guard let self, self.parseSession == session, self.deadlineID == id else { return }
+#endif
             let error = DeadlineExceeded(stage: stage)
+#if DEBUG
+            self.passiveRecord("deadline.log.begin", session: session, stage: stage, deadline: id)
+#endif
             self.logJavaScriptFailure(stage: stage == .prepare ? "prepare-deadline" : "parse-deadline", error: error)
+#if DEBUG
+            self.passiveRecord("deadline.log.end", session: session, stage: stage, deadline: id)
+            self.passiveRecord("finish.request.deadline", session: session, stage: stage, deadline: id)
+#endif
             self.finish(session, with: .failure(error))
         }
     }
@@ -146,11 +403,19 @@ final class PluginRuntime: NSObject {
     }
 
     func parse(page: WebPageContext) async throws -> [VideoVariant] {
+#if DEBUG
+        let diagnostic = passiveDiagnostics
+        diagnostic?.record("parse.enter", call: diagnostic.map { $0.calls + $0.callOffset + 1 })
+#endif
         guard parseSession == nil else {
             throw PluginError.executionFailed("同一插件不支持并发解析")
         }
 
         let session = UUID()
+#if DEBUG
+        let diagnosticCall = diagnostic?.beginCall(session)
+        defer { diagnostic?.record("parse.exit", session: session, call: diagnosticCall) }
+#endif
         return try await withTaskCancellationHandler(operation: {
             try Task.checkCancellation()
             return try await withCheckedThrowingContinuation { continuation in
@@ -159,61 +424,128 @@ final class PluginRuntime: NSObject {
                 currentPage = page
                 requestCount = 0
                 totalDownloadedBytes = 0
+#if DEBUG
+                passiveRecord("session.installed", session: session)
+#endif
                 armDeadline(.prepare, session: session)
                 operationTask = Task { @MainActor [weak self] in
+#if DEBUG
+                    diagnostic?.record("operation.enter", session: session)
+#endif
                     guard let self else { return }
                     do {
                         let variants = try await self.run(page: page, session: session)
+#if DEBUG
+                        self.passiveRecord("finish.request.success", session: session)
+#endif
                         self.finish(session, with: .success(variants))
                     } catch {
+#if DEBUG
+                        self.passiveRecord("finish.request.error", session: session, error: error)
+#endif
                         self.finish(session, with: .failure(error))
                     }
                 }
             }
         }, onCancel: {
             Task { @MainActor [weak self] in
+#if DEBUG
+                diagnostic?.record("finish.request.cancel", session: session)
+#endif
                 self?.finish(session, with: .failure(CancellationError()))
             }
         })
     }
 
     private func run(page: WebPageContext, session: UUID) async throws -> [VideoVariant] {
+#if DEBUG
+        passiveRecord("validation.1.begin", session: session)
+#endif
         try await validate(page, session: session)
+#if DEBUG
+        passiveRecord("validation.1.end", session: session)
+#endif
         guard isCurrent(session), !Task.isCancelled else { throw CancellationError() }
         try await loadAndInstall(session: session)
+#if DEBUG
+        passiveRecord("validation.2.begin", session: session)
+#endif
         try await validate(page, session: session)
+#if DEBUG
+        passiveRecord("validation.2.end", session: session)
+#endif
         guard isCurrent(session), !Task.isCancelled else { throw CancellationError() }
 
         let contextJSON = try Self.contextJSON(for: page, session: session)
+#if DEBUG
+        _ = try await evaluate(
+            "window.__noxContext = JSON.parse(json)",
+            arguments: ["json": contextJSON],
+            session: session, tag: "context"
+        )
+#else
         _ = try await evaluate(
             "window.__noxContext = JSON.parse(json)",
             arguments: ["json": contextJSON],
             session: session
         )
+#endif
 
+#if DEBUG
+        passiveRecord("validation.3.begin", session: session)
+#endif
         try await validate(page, session: session)
+#if DEBUG
+        passiveRecord("validation.3.end", session: session)
+#endif
         guard isCurrent(session), !Task.isCancelled else { throw CancellationError() }
         armDeadline(.parse, session: session)
         let raw: Any?
         do {
+#if DEBUG
+            raw = try await evaluate(
+                "return await window.__noxParse()",
+                arguments: [:],
+                session: session, tag: "parse"
+            )
+#else
             raw = try await evaluate(
                 "return await window.__noxParse()",
                 arguments: [:],
                 session: session
             )
+#endif
         } catch is CancellationError {
             throw CancellationError()
         } catch {
+#if DEBUG
+            passiveRecord("parse.log.begin", session: session)
+#endif
             logJavaScriptFailure(stage: "parse", error: error)
+#if DEBUG
+            passiveRecord("parse.log.end", session: session)
+#endif
             throw PluginError.executionFailed(Self.describe(error))
         }
 
+#if DEBUG
+        passiveRecord("validation.4.begin", session: session)
+#endif
         try await validate(page, session: session)
+#if DEBUG
+        passiveRecord("validation.4.end", session: session)
+#endif
         guard isCurrent(session), !Task.isCancelled else { throw CancellationError() }
         do {
             return try Self.decode(raw)
         } catch {
+#if DEBUG
+            passiveRecord("decode.log.begin", session: session)
+#endif
             LogStore.shared.error("[plugin:\(manifest.id)] stage=decode error=\(Self.describe(error))")
+#if DEBUG
+            passiveRecord("decode.log.end", session: session)
+#endif
             throw error
         }
     }
@@ -256,43 +588,148 @@ final class PluginRuntime: NSObject {
     // MARK: - 装载
 
     private func loadAndInstall(session: UUID) async throws {
+#if DEBUG
+        passiveDiagnostics?.beginSandbox(session: session)
+        passiveRecord("configuration.begin", session: session)
+#endif
         let configuration = WKWebViewConfiguration()
+#if DEBUG
+        passiveRecord("configuration.end", session: session)
+        passiveRecord("store.begin", session: session)
+#endif
         configuration.websiteDataStore = .nonPersistent()
+#if DEBUG
+        passiveRecord("store.end", session: session)
+#endif
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
 
         let handler = PluginMessageHandler(runtime: self)
         configuration.userContentController.add(handler, name: Self.handlerName)
         messageHandler = handler
 
+#if DEBUG
+        passiveRecord("sandbox.create.begin", session: session)
+#endif
         let webView = WKWebView(
             frame: CGRect(x: 0, y: 0, width: 1, height: 1),
             configuration: configuration
         )
+#if DEBUG
+        passiveRecord("sandbox.create.end", session: session)
+#endif
         webView.navigationDelegate = self
         webView.isOpaque = false
         webView.backgroundColor = .clear
         webView.scrollView.backgroundColor = .clear
         self.webView = webView
+#if DEBUG
+        passiveDiagnostics?.register(webView, session: session)
+#endif
 
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             loadContinuation = continuation
+#if DEBUG
+            passiveRecord("load.waiter.installed", session: session)
+            passiveRecord("load.call.begin", session: session)
+            let navigation = webView.loadHTMLString(Self.harnessHTML, baseURL: nil)
+            passiveDiagnostics?.loadedNavigation(navigation, session: session)
+            passiveNavigation("load.call.end", view: webView, navigation: navigation)
+#else
             webView.loadHTMLString(Self.harnessHTML, baseURL: nil)
+#endif
         }
         // Callback-backed waiters remain owned by the native session even while
         // WebContent is busy. finish() drains them without awaiting WebKit.
+#if DEBUG
+        passiveRecord("load.wait.return", session: session)
+        _ = try await evaluate(source, session: session, tag: "source")
+        let value = try await evaluate("!!window.__noxDefinition", session: session, tag: "definition")
+#else
         _ = try await evaluate(source, session: session)
         let value = try await evaluate("!!window.__noxDefinition", session: session)
+#endif
         guard (value as? NSNumber)?.boolValue == true else {
             throw PluginError.executionFailed("插件没有调用 Nox.register")
         }
     }
 
     private func finishLoad() {
+#if DEBUG
+        passiveRecord("load.waiter.take", session: parseSession)
+#endif
         guard let continuation = loadContinuation else { return }
         loadContinuation = nil
         continuation.resume()
+#if DEBUG
+        passiveRecord("load.waiter.resumed", session: parseSession)
+#endif
     }
 
+#if DEBUG
+    private func evaluate(_ script: String, arguments: [String: Any]? = nil, session: UUID,
+                          tag: StaticString) async throws -> Any? {
+        var submittedID: UUID?
+        do {
+            let value = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Any?, Error>) in
+                var evaluated = 0, accepted = 0
+                guard PassiveDiagnostics.check(isCurrent(session), bit: 1, evaluated: &evaluated, accepted: &accepted),
+                      PassiveDiagnostics.check(!Task.isCancelled, bit: 2, evaluated: &evaluated, accepted: &accepted),
+                      let webView else {
+                    passiveRecord("evaluation.submit.rejected", session: session, tag: tag,
+                                  evaluated: evaluated, accepted: accepted)
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                let id = UUID()
+                submittedID = id
+                evaluations[id] = continuation
+                let diagnostic = passiveDiagnostics
+                passiveRecord("evaluation.submit", session: session, evaluation: id, tag: tag,
+                              evaluated: evaluated, accepted: accepted)
+                if let arguments {
+                    webView.callAsyncJavaScript(script, arguments: arguments, in: nil, in: .page) { [weak self, weak webView] result in
+                        if self == nil {
+                            diagnostic?.record("evaluation.callback.rejected", session: session, evaluation: id,
+                                               tag: tag, result: "owner.nil")
+                        }
+                        self?.completeEvaluation(id, session: session, webView: webView, result: result.map { $0 as Any? }, tag: tag)
+                    }
+                } else {
+                    webView.evaluateJavaScript(script) { [weak self, weak webView] value, error in
+                        let result: Result<Any?, Error> = error.map { .failure($0) } ?? .success(value)
+                        if self == nil {
+                            diagnostic?.record("evaluation.callback.rejected", session: session, evaluation: id,
+                                               tag: tag, result: "owner.nil")
+                        }
+                        self?.completeEvaluation(id, session: session, webView: webView, result: result, tag: tag)
+                    }
+                }
+            }
+            passiveRecord("evaluation.wait.return", session: session, evaluation: submittedID, tag: tag, result: "success")
+            return value
+        } catch {
+            passiveRecord("evaluation.wait.return", session: session, evaluation: submittedID, tag: tag, result: "error", error: error)
+            throw error
+        }
+    }
+
+    private func completeEvaluation(_ id: UUID, session: UUID, webView: WKWebView?, result: Result<Any?, Error>, tag: StaticString) {
+        passiveRecord("evaluation.callback.enter", session: session, evaluation: id, tag: tag)
+        var evaluated = 0, accepted = 0
+        guard PassiveDiagnostics.check(parseSession == session, bit: 1, evaluated: &evaluated, accepted: &accepted),
+              let webView,
+              PassiveDiagnostics.check(self.webView === webView, bit: 2, evaluated: &evaluated, accepted: &accepted),
+              let continuation = evaluations.removeValue(forKey: id) else {
+            passiveRecord("evaluation.callback.rejected", session: session, evaluation: id, tag: tag,
+                          evaluated: evaluated, accepted: accepted)
+            return
+        }
+        passiveRecord("evaluation.callback.accepted", session: session, evaluation: id, tag: tag,
+                      evaluated: evaluated, accepted: accepted)
+        continuation.resume(with: result)
+    }
+
+#else
     private func evaluate(_ script: String, arguments: [String: Any]? = nil, session: UUID) async throws -> Any? {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Any?, Error>) in
             guard isCurrent(session), !Task.isCancelled, let webView else {
@@ -320,27 +757,53 @@ final class PluginRuntime: NSObject {
         continuation.resume(with: result)
     }
 
+#endif
+
     private func failLoad(_ error: Error) {
+#if DEBUG
+        passiveRecord("load.waiter.fail.take", session: parseSession, error: error)
+#endif
         guard let continuation = loadContinuation else { return }
         loadContinuation = nil
         continuation.resume(
             throwing: PluginError.executionFailed(error.localizedDescription)
         )
+#if DEBUG
+        passiveRecord("load.waiter.fail.resumed", session: parseSession)
+#endif
     }
 
     private func tearDown() {
+#if DEBUG
+        passiveRecord("teardown.begin", session: passiveDiagnostics?.finishingSession)
+#endif
         messageHandler?.runtime = nil
         if let webView {
             webView.navigationDelegate = nil
             webView.configuration.userContentController.removeScriptMessageHandler(
                 forName: Self.handlerName
             )
+#if DEBUG
+            passiveRecord("teardown.stop.begin", session: passiveDiagnostics?.finishingSession)
+#endif
             webView.stopLoading()
+#if DEBUG
+            passiveRecord("teardown.stop.end", session: passiveDiagnostics?.finishingSession)
+#endif
         }
         // Never wait for a navigation/evaluation in the expired document. The
         // next run creates a new WebView and a new nonpersistent data store.
+#if DEBUG
+        passiveRecord("teardown.view.clear.begin", session: passiveDiagnostics?.finishingSession)
+#endif
         webView = nil
+#if DEBUG
+        passiveRecord("teardown.view.clear.end", session: passiveDiagnostics?.finishingSession)
+#endif
         messageHandler = nil
+#if DEBUG
+        passiveRecord("teardown.end", session: passiveDiagnostics?.finishingSession)
+#endif
     }
 
     // MARK: - JavaScript → Native
@@ -779,16 +1242,41 @@ extension PluginRuntime: WKNavigationDelegate {
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         // The sandbox may load its initial local harness only. Plugin navigation
         // cannot become an alternate network channel around the native loader.
+#if DEBUG
+        passiveNavigation("policy.enter", view: webView)
+#endif
         let scheme = navigationAction.request.url?.scheme?.lowercased() ?? ""
         let local = ["about", "applewebdata"].contains(scheme)
+#if DEBUG
+        var evaluated = 0, accepted = 0
+        let allow = PassiveDiagnostics.check(self.webView === webView, bit: 1, evaluated: &evaluated, accepted: &accepted)
+            && PassiveDiagnostics.check(local, bit: 2, evaluated: &evaluated, accepted: &accepted)
+            && PassiveDiagnostics.check(loadContinuation != nil, bit: 4, evaluated: &evaluated, accepted: &accepted)
+        passiveNavigation("policy.decision", view: webView, result: allow ? "allow" : "cancel",
+                          evaluated: evaluated, accepted: accepted)
+        decisionHandler(allow ? .allow : .cancel)
+#else
         decisionHandler(self.webView === webView && local && loadContinuation != nil ? .allow : .cancel)
+#endif
     }
 
     func webView(
         _ webView: WKWebView,
         didFinish navigation: WKNavigation!
     ) {
+#if DEBUG
+        passiveNavigation("navigation.finish.enter", view: webView, navigation: navigation)
+        var evaluated = 0, accepted = 0
+        guard PassiveDiagnostics.check(self.webView === webView, bit: 1, evaluated: &evaluated, accepted: &accepted) else {
+            passiveNavigation("navigation.finish.rejected", view: webView, navigation: navigation,
+                              evaluated: evaluated, accepted: accepted)
+            return
+        }
+        passiveNavigation("navigation.finish.accepted", view: webView, navigation: navigation,
+                          evaluated: evaluated, accepted: accepted)
+#else
         guard self.webView === webView else { return }
+#endif
         finishLoad()
     }
 
@@ -797,7 +1285,19 @@ extension PluginRuntime: WKNavigationDelegate {
         didFail navigation: WKNavigation!,
         withError error: Error
     ) {
+#if DEBUG
+        passiveNavigation("navigation.fail.enter", view: webView, navigation: navigation, error: error)
+        var evaluated = 0, accepted = 0
+        guard PassiveDiagnostics.check(self.webView === webView, bit: 1, evaluated: &evaluated, accepted: &accepted) else {
+            passiveNavigation("navigation.fail.rejected", view: webView, navigation: navigation,
+                              evaluated: evaluated, accepted: accepted)
+            return
+        }
+        passiveNavigation("navigation.fail.accepted", view: webView, navigation: navigation,
+                          evaluated: evaluated, accepted: accepted)
+#else
         guard self.webView === webView else { return }
+#endif
         failLoad(error)
     }
 
@@ -806,9 +1306,35 @@ extension PluginRuntime: WKNavigationDelegate {
         didFailProvisionalNavigation navigation: WKNavigation!,
         withError error: Error
     ) {
+#if DEBUG
+        passiveNavigation("navigation.provisional.enter", view: webView, navigation: navigation, error: error)
+        var evaluated = 0, accepted = 0
+        guard PassiveDiagnostics.check(self.webView === webView, bit: 1, evaluated: &evaluated, accepted: &accepted) else {
+            passiveNavigation("navigation.provisional.rejected", view: webView, navigation: navigation,
+                              evaluated: evaluated, accepted: accepted)
+            return
+        }
+        passiveNavigation("navigation.provisional.accepted", view: webView, navigation: navigation,
+                          evaluated: evaluated, accepted: accepted)
+#else
         guard self.webView === webView else { return }
+#endif
         failLoad(error)
     }
+#if DEBUG
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        passiveNavigation("navigation.start", view: webView, navigation: navigation)
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        passiveNavigation("navigation.commit", view: webView, navigation: navigation)
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        passiveNavigation("navigation.process", view: webView)
+    }
+#endif
+
 }
 
 // MARK: - 弱引用消息代理

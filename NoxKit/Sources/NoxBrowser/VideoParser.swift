@@ -87,6 +87,12 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
         let accepted: Int
         let uptime: TimeInterval
         let taskCancelled: Bool
+        var hasActiveNavigation: Bool? = nil
+        var hasLoadError: Bool? = nil
+        var errorDomain: String? = nil
+        var errorCode: Int? = nil
+        var underlyingDomain: String? = nil
+        var underlyingCode: Int? = nil
     }
 
 #if DEBUG
@@ -107,6 +113,32 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
         var outcome = LifecycleDiagnosticOutcome.incomplete
         var evaluated = 0
         var accepted = 0
+        var hasActiveNavigation: Bool?
+        var hasLoadError: Bool?
+        var errorDomain: String?
+        var errorCode: Int?
+        var underlyingDomain: String?
+        var underlyingCode: Int?
+
+        func navigationState(active: Bool, loadError: Bool) {
+            hasActiveNavigation = active
+            hasLoadError = loadError
+        }
+
+        func capture(_ error: Error) {
+            guard owner?.sink != nil else { return }
+            func domain(_ value: String) -> String {
+                String(value.unicodeScalars.prefix(64).map {
+                    (48...57).contains($0.value) || (65...90).contains($0.value) ||
+                    (97...122).contains($0.value) || "._<>-()".unicodeScalars.contains($0) ? Character($0) : "_"
+                })
+            }
+            let ns = error as NSError
+            errorDomain = domain(ns.domain); errorCode = ns.code
+            if let nested = ns.userInfo[NSUnderlyingErrorKey] as? NSError {
+                underlyingDomain = domain(nested.domain); underlyingCode = nested.code
+            }
+        }
 
         init(owner: LifecycleDiagnostics, invocation: Int, parent: Int?, task: Int?,
              origin: String, operation: String, document: UUID) {
@@ -195,7 +227,10 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
                 outcome: atLimit ? "incomplete" : span?.outcome.rawValue ?? "incomplete",
                 entryDocument: span?.entryDocument ?? document, document: document,
                 evaluated: span?.evaluated ?? 0, accepted: span?.accepted ?? 0,
-                uptime: ProcessInfo.processInfo.systemUptime, taskCancelled: Task.isCancelled
+                uptime: ProcessInfo.processInfo.systemUptime, taskCancelled: Task.isCancelled,
+                hasActiveNavigation: span?.hasActiveNavigation, hasLoadError: span?.hasLoadError,
+                errorDomain: span?.errorDomain, errorCode: span?.errorCode,
+                underlyingDomain: span?.underlyingDomain, underlyingCode: span?.underlyingCode
             ))
         }
 
@@ -706,6 +741,103 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
 
     // MARK: - WKNavigationDelegate
 
+#if DEBUG
+    public func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+    ) {
+        let diagnostic = lifecycleDiagnostics?.begin("policy.action", document: documentID)
+        defer { diagnostic?.end(document: documentID) }
+        diagnostic?.navigationState(active: activeNavigation != nil, loadError: loadErrorMessage != nil)
+        if diagnosticCheck(navigationAction.shouldPerformDownload, bit: 1, span: diagnostic) {
+            diagnostic?.record("decision.download", document: documentID)
+            diagnostic?.outcome = .returned
+            decisionHandler(.download)
+            return
+        }
+        if diagnosticCheck(navigationAction.targetFrame?.isMainFrame == true, bit: 2, span: diagnostic),
+           diagnosticCheck(loadErrorMessage != nil, bit: 4, span: diagnostic),
+           diagnosticCheck(navigationAction.navigationType == .reload, bit: 8, span: diagnostic) {
+            diagnostic?.record("decision.cancel.reload", document: documentID)
+            diagnostic?.outcome = .returned
+            decisionHandler(.cancel)
+            retryLastLoad()
+            return
+        }
+        if diagnosticCheck(navigationAction.targetFrame?.isMainFrame == true, bit: 16, span: diagnostic),
+           let targetURL = diagnosticBinding(navigationAction.request.url, bit: 32, span: diagnostic) {
+            isHistoryNavigation = navigationAction.navigationType == .backForward
+            lastLoadURL = targetURL
+        }
+        diagnostic?.record("decision.allow", document: documentID)
+        diagnostic?.outcome = .returned
+        decisionHandler(.allow)
+    }
+
+    public func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationResponse: WKNavigationResponse,
+        decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void
+    ) {
+        let diagnostic = lifecycleDiagnostics?.begin("policy.response", document: documentID)
+        defer { diagnostic?.end(document: documentID) }
+        diagnostic?.navigationState(active: activeNavigation != nil, loadError: loadErrorMessage != nil)
+        let response = navigationResponse.response
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 200
+        let disposition = (response as? HTTPURLResponse)?
+            .value(forHTTPHeaderField: "Content-Disposition")?
+            .split(separator: ";", maxSplits: 1).first?
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if diagnosticCheck(status < 400, bit: 1, span: diagnostic),
+           diagnosticCheck(disposition == "attachment", bit: 2, span: diagnostic) ||
+           diagnosticCheck(!navigationResponse.canShowMIMEType, bit: 4, span: diagnostic) {
+            diagnostic?.record("decision.download", document: documentID)
+            diagnostic?.outcome = .returned
+            decisionHandler(.download)
+            return
+        }
+        guard diagnosticCheck(navigationResponse.isForMainFrame, bit: 8, span: diagnostic),
+              let response = diagnosticBinding(navigationResponse.response as? HTTPURLResponse, bit: 16, span: diagnostic) else {
+            diagnostic?.record("decision.allow", document: documentID)
+            diagnostic?.outcome = .returned
+            decisionHandler(.allow)
+            return
+        }
+
+        // 后退 / 前进若重新获得服务器响应，应使用此次响应更新历史项的状态。
+        isHistoryNavigation = false
+        guard diagnosticCheck(response.statusCode >= 400, bit: 32, span: diagnostic),
+              let failedURL = diagnosticBinding(response.url, bit: 64, span: diagnostic) else {
+            diagnostic?.record("decision.allow", document: documentID)
+            diagnostic?.outcome = .returned
+            decisionHandler(.allow)
+            return
+        }
+
+        // Cloudflare verification pages intentionally arrive as HTTP 403. They
+        // must reach WebKit so their challenge JavaScript can run and set the
+        // clearance cookie; replacing them with Nox's error document prevents
+        // the verification flow from starting.
+        if diagnosticCheck(response.value(forHTTPHeaderField: "cf-mitigated")?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() == "challenge", bit: 128, span: diagnostic) {
+            diagnostic?.record("decision.allow", document: documentID)
+            diagnostic?.outcome = .returned
+            decisionHandler(.allow)
+            return
+        }
+        diagnostic?.record("decision.cancel.failure", document: documentID)
+        diagnostic?.outcome = .returned
+        decisionHandler(.cancel)
+        renderFailureDocument(LoadFailure(
+            url: failedURL,
+            message: String(format: L("服务器返回错误：HTTP %d"), response.statusCode),
+            httpStatusCode: response.statusCode
+        ))
+    }
+
+#else
     public func webView(
         _ webView: WKWebView,
         decidePolicyFor navigationAction: WKNavigationAction,
@@ -775,6 +907,8 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
             httpStatusCode: response.statusCode
         ))
     }
+
+#endif
 
     public func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
 #if DEBUG
@@ -926,18 +1060,65 @@ public final class VideoParser: NSObject, ObservableObject, WKNavigationDelegate
     }
 
     public func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+#if DEBUG
+        let diagnostic = lifecycleDiagnostics?.begin("didFail", document: documentID)
+        defer { diagnostic?.end(document: documentID) }
+        diagnostic?.navigationState(active: activeNavigation != nil, loadError: loadErrorMessage != nil)
+        diagnostic?.capture(error)
+        diagnostic?.record("failure.enter", document: documentID)
+        guard diagnosticCheck(self.webView === webView, bit: 1, span: diagnostic),
+              diagnosticCheck(navigation === activeNavigation, bit: 2, span: diagnostic) else {
+            diagnostic?.outcome = .rejected
+            diagnostic?.record("guard.rejected", document: documentID)
+            return
+        }
+        diagnostic?.record("guard.accepted", document: documentID)
+#else
         guard self.webView === webView, navigation === activeNavigation else { return }
+#endif
         documentState = nil
         invalidateDocument()
         recordLoadFailure(error)
+#if DEBUG
+        diagnostic?.outcome = .returned
+#endif
     }
 
     public func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+#if DEBUG
+        let diagnostic = lifecycleDiagnostics?.begin("didFailProvisionalNavigation", document: documentID)
+        defer { diagnostic?.end(document: documentID) }
+        diagnostic?.navigationState(active: activeNavigation != nil, loadError: loadErrorMessage != nil)
+        diagnostic?.capture(error)
+        diagnostic?.record("failure.enter", document: documentID)
+        guard diagnosticCheck(self.webView === webView, bit: 1, span: diagnostic),
+              diagnosticCheck(navigation === activeNavigation, bit: 2, span: diagnostic) else {
+            diagnostic?.outcome = .rejected
+            diagnostic?.record("guard.rejected", document: documentID)
+            return
+        }
+        diagnostic?.record("guard.accepted", document: documentID)
+#else
         guard self.webView === webView, navigation === activeNavigation else { return }
+#endif
         documentState = nil
         invalidateDocument()
         recordLoadFailure(error)
+#if DEBUG
+        diagnostic?.outcome = .returned
+#endif
     }
+
+#if DEBUG
+    public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        let diagnostic = lifecycleDiagnostics?.begin("process.terminated", document: documentID)
+        defer { diagnostic?.end(document: documentID) }
+        diagnostic?.navigationState(active: activeNavigation != nil, loadError: loadErrorMessage != nil)
+        _ = diagnosticCheck(self.webView === webView, bit: 1, span: diagnostic)
+        diagnostic?.record("process.observed", document: documentID)
+        diagnostic?.outcome = .returned
+    }
+#endif
 
     /// 失败 / 取消之后该不该认为页面仍然可用。
     ///

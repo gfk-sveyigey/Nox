@@ -15,11 +15,35 @@ final class ScriptSiteParser: VideoSiteParser {
     private let package: PluginPackage
     private let origin: PluginOrigin
     private let deadlines: PluginRuntime.Deadlines
+#if DEBUG
+    private var passiveDiagnostics: PluginRuntime.PassiveDiagnostics?
+    private weak var diagnosticRuntime: PluginRuntime?
+    private lazy var runtime: PluginRuntime = {
+        let value = PluginRuntime(manifest: package.manifest, source: package.source, deadlines: deadlines)
+        if let diagnostic = passiveDiagnostics {
+            value.setPassiveDiagnosticSink(runtime: diagnostic.runtime, adapter: diagnostic.adapter,
+                                           callOffset: diagnostic.callOffset, diagnostic.sink)
+        }
+        diagnosticRuntime = value
+        return value
+    }()
+#else
     private lazy var runtime = PluginRuntime(
         manifest: package.manifest,
         source: package.source,
         deadlines: deadlines
     )
+#endif
+
+    func setPassiveDiagnosticSink(_ sink: (@MainActor (PluginRuntime.PassiveDiagnosticEvent) -> Void)?) {
+#if DEBUG
+        passiveDiagnostics?.deactivate()
+        passiveDiagnostics = sink.map { PluginRuntime.PassiveDiagnostics(runtime: 1, adapter: 1,
+                                                                         callOffset: 0, sink: $0) }
+        // This weak slot never evaluates the lazy runtime merely to enable/disable tracing.
+        diagnosticRuntime?.setPassiveDiagnosticSink(runtime: 1, adapter: 1, sink)
+#endif
+    }
 
     init(package: PluginPackage, origin: PluginOrigin, deadlines: PluginRuntime.Deadlines = .init()) {
         self.package = package
@@ -63,12 +87,25 @@ final class ScriptSiteParser: VideoSiteParser {
     }
 
     func parse(page: WebPageContext) async throws -> [VideoVariant] {
+#if DEBUG
+        let diagnostic = passiveDiagnostics
+        let call = diagnostic?.beginCall()
+        diagnostic?.record("adapter.parse.enter", call: call)
+        defer { diagnostic?.record("adapter.parse.exit", call: call) }
+#endif
         do {
             return try await runtime.parse(page: page)
         } catch {
+#if DEBUG
+            diagnostic?.record("adapter.log.begin", call: call, error: error)
+#endif
             LogStore.shared.error(
                 "plugin \(identifier) parse failed: \(error.localizedDescription)"
             )
+#if DEBUG
+            diagnostic?.record("adapter.log.end", call: call)
+            diagnostic?.record("adapter.rethrow", call: call)
+#endif
             throw error
         }
     }

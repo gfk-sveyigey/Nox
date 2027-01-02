@@ -46,7 +46,9 @@ private final class LifecycleTrace {
     // XCTest-only opt-in; the native test target does not define DEBUG.
     private let parserIdentity = UUID().uuidString
     private var parserDiagnosticCount = 0
-    private let started = ProcessInfo.processInfo.systemUptime
+    private let started: TimeInterval
+    private let anchorWall: TimeInterval
+    private let anchorUptimeAfter: TimeInterval
     private weak var parser: VideoParser?
     private var subscriptions: [AnyCancellable] = []
     private var phaseCount = 0
@@ -59,9 +61,13 @@ private final class LifecycleTrace {
     private var navigationID = "none"
     private var lastPhase = "case.begin"
     private var finished = false
+    private var externalBudgetReported = false
 
     init(_ method: String) {
         identity = "NoxBrowserRegressionTests/BrowserLifecycleTests/" + String(method.prefix(128))
+        started = ProcessInfo.processInfo.systemUptime
+        anchorWall = Date().timeIntervalSince1970
+        anchorUptimeAfter = ProcessInfo.processInfo.systemUptime
         mark("case.begin")
     }
 
@@ -136,6 +142,12 @@ private final class LifecycleTrace {
             "elapsed_ms": (event.uptime - started) * 1000, "uptime_ms": event.uptime * 1000,
             "load": loadNumber, "last_phase": lastPhase
         ]
+        fields["schema"] = "nox.browser.v2"
+        fields["pid"] = ProcessInfo.processInfo.processIdentifier
+        fields["has_active_navigation"] = event.hasActiveNavigation
+        fields["has_load_error"] = event.hasLoadError
+        fields["error_domain"] = event.errorDomain; fields["error_code"] = event.errorCode
+        fields["underlying_domain"] = event.underlyingDomain; fields["underlying_code"] = event.underlyingCode
         fields["parent"] = event.parent
         fields["task"] = event.task
         if let data = try? JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys]) {
@@ -151,17 +163,32 @@ private final class LifecycleTrace {
 
     private func write(_ event: String, value: String = "") {
         sequence += 1
+        let uptime = ProcessInfo.processInfo.systemUptime
         var fields: [String: Any] = [
             "case": identity, "seq": sequence, "event": String(event.prefix(64)),
-            "elapsed_ms": (ProcessInfo.processInfo.systemUptime - started) * 1000,
-            "load": loadNumber, "fixture": fixture, "navigation": navigationID,
+            "elapsed_ms": (uptime - started) * 1000,
+            "load": loadNumber, "fixture": fixture, "navigation": ["nil", "none"].contains(navigationID) ? navigationID : "present",
             "value": value, "last_phase": lastPhase, "observers": subscriptions.count,
             "phase_events": phaseCount, "observation_events": observationCount,
             "dropped_phases": droppedPhases, "dropped_observations": droppedObservations
         ]
+        // Reuse the final ordinary slot; do not enlarge either external budget.
+        if event != "case.end", !externalBudgetReported, phaseCount == 96 || observationCount == 32 {
+            externalBudgetReported = true
+            fields["event"] = "budget.exhausted"
+            fields["budget_kind"] = phaseCount == 96 ? "phase" : "observation"
+        }
         fields["parser"] = parserIdentity
         fields["parser_diagnostic_events"] = parserDiagnosticCount
-        fields["uptime_ms"] = ProcessInfo.processInfo.systemUptime * 1000
+        fields["schema"] = "nox.browser.v2"
+        fields["pid"] = ProcessInfo.processInfo.processIdentifier
+        fields["task_cancelled"] = Task.isCancelled
+        fields["uptime_ms"] = uptime * 1000
+        if event == "case.begin" {
+            fields["anchor_uptime_before"] = started
+            fields["anchor_wall"] = anchorWall
+            fields["anchor_uptime_after"] = anchorUptimeAfter
+        }
         fields["task"] = parser?.lifecycleDiagnosticTaskIdentifier()
         if let parser {
             let view = parser.browserWebView
@@ -170,8 +197,8 @@ private final class LifecycleTrace {
             fields["web_loading"] = view.isLoading
             fields["progress"] = view.estimatedProgress.isFinite ? view.estimatedProgress : -1
             fields["document"] = parser.documentID.uuidString
-            fields["parser_url"] = fixtureTag(parser.currentURL)
-            fields["web_url"] = fixtureTag(view.url)
+            fields["has_parser_url"] = parser.currentURL != nil
+            fields["has_web_url"] = view.url != nil
             fields["has_load_error"] = parser.loadErrorMessage != nil
             fields["delegate_is_parser"] = view.navigationDelegate === parser
         }
